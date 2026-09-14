@@ -57,7 +57,30 @@ Schedules a single thread, reads/prints ADC value
 #define PRESSED 2
 #define Maybe_UNPRESSED 3
 
-int state = NOT_PRESSED;
+#define max_keys 9
+#define max_samples 5000
+
+float recordings[max_keys][max_samples];
+int recording_length[max_keys] = {0};
+bool recording_valid[max_keys] = {false};
+
+int debounce_state = NOT_PRESSED;
+int possible_key = -1;
+int stable_key = -1;
+
+bool record_mode = false;
+bool compose_mode = false;
+bool recording_active = false;
+int recording_key = -1;
+
+bool playback_active = false;
+bool play_compose = false;
+int playback_key = -1;
+int playback_index = 0;
+int current_key_index = 0;
+int compose_play_index = 0;
+
+int key_order_compose[10] = {0};
 
 unsigned int keycodes[NUMKEYS] = {      0x57, 0x6E, 0x5E, 0x3E, 0x6D,
                                         0x5D, 0x3D, 0x6B, 0x5B, 0x3B,
@@ -137,16 +160,25 @@ static PT_THREAD (protothread_toggle25(struct pt *pt))
     static uint32_t keypad ;
     static unsigned int adc_val ;
 
+    static int press_event;
+    static int release_event;
+
     while(1) {
       // toggle gpio 25
       gpio_put(LED_PIN, !gpio_get(LED_PIN));
 
+      press_event = -1;
+      release_event = -1;
       // Read the ADC
       adc_val = adc_read() ;
+      // for 0 mode
+      if (!playback_active && !recording_active) {
+        phase_incr_main = (adc_val * two32) / Fs;
+      }
 
       // Print the value
-      printf("ADC value: %d\n", adc_val) ;
-      phase_incr_main = (adc_val*two32)/Fs;
+      // printf("ADC value: %d\n", adc_val) ;
+      
 
       // Scan the keypad!
       for (i=0; i<KEYROWS; i++) {
@@ -172,35 +204,133 @@ static PT_THREAD (protothread_toggle25(struct pt *pt))
       // Otherwise, indicate invalid/non-pressed buttons
       else (i=-1) ;
 
-      switch (state){
+      switch (debounce_state){
         case NOT_PRESSED:
-          if (i == 7){
-            state = MAYBE_PRESSED;
+          if (i >= 0){
+            possible_key = i;
+            debounce_state = MAYBE_PRESSED;
           }
           break;
         
         case MAYBE_PRESSED:
-          if (i == 7){
-            state = PRESSED;
+          if (i == possible_key){
+            stable_key = possible_key;
+            press_event = stable_key;
+
+            debounce_state = PRESSED;
           }
           else{
-            state = NOT_PRESSED;
+            possible_key = -1;
+            debounce_state = NOT_PRESSED;
           }
           break;
         case PRESSED:
-          if (i != 7){
-            state = Maybe_UNPRESSED;
+          if (i != stable_key){
+            debounce_state = Maybe_UNPRESSED;
           }
           break;
         case Maybe_UNPRESSED:
-          if (i != 7){
-            sound_enabled = !sound_enabled;
-            state = NOT_PRESSED;
+          if (i == stable_key) {
+            debounce_state = PRESSED;
+          }
+          else{
+            release_event = stable_key;
+
+            stable_key = -1;
+            possible_key = -1;
+            debounce_state = NOT_PRESSED;
           }
           break;
       }
+      
+      if (release_event == 0){
+        sound_enabled = !sound_enabled;
+      }
+      if (release_event == 10){
+        record_mode = true;
+        playback_active = false;
+        sound_enabled = false;
+        playback_key = -1;
+        playback_index = 0;
+      }
+      if (release_event == 11){
+
+        if (compose_mode == true){
+          compose_mode = false;
+          play_compose = true;
+          compose_play_index = 0;
+        }
+        else{
+          play_compose = false;
+          record_mode = false;
+          playback_active = false;
+          sound_enabled = false;
+          playback_key = -1;
+          playback_index = 0;
+          compose_mode = true;
+          current_key_index = 0;
+          memset(key_order_compose, 0, sizeof(key_order_compose));
+          printf("11 pressed") ;
+        }
+
+      }
+
+      if (compose_mode && press_event >= 1 && press_event <= 9){
+        if (current_key_index < 10 && recording_valid[press_event -1]){
+          key_order_compose[current_key_index] = press_event;
+          current_key_index++;
+        }
+      }
+
+
+      if (record_mode && press_event >= 1 && press_event <= 9){
+        recording_key = press_event;
+        recording_length[recording_key - 1] = 0;
+        recording_valid[recording_key - 1] = false;
+        recording_active = true;
+        playback_active = false;
+
+        sound_enabled = true;
+
+      }
+
+      if (recording_active){
+
+        if (stable_key == recording_key){
+          if (recording_length[recording_key - 1] < max_samples){
+            recordings[recording_key-1][recording_length[recording_key-1]] = adc_val;
+            recording_length[recording_key-1]++;
+          }
+        }
+
+        phase_incr_main = (adc_val*two32)/Fs;
+      }
+
+      //release the button logic
+      if (recording_active && release_event == recording_key) {
+        recording_active = false;
+
+        if (recording_length[recording_key-1] > 0) {
+            recording_valid[recording_key-1] = true;
+        }
+        recording_key = -1;
+        record_mode = false;
+
+        sound_enabled = false;
+      }
+      //pressed a saved key
+      else if (!compose_mode && !record_mode && !recording_active && !playback_active && release_event >= 1 && release_event <= 9) {
+          if (recording_valid[release_event -1]) {
+
+              playback_key = release_event;
+              playback_index = 0;
+              playback_active = true;
+
+              sound_enabled = true;
+          }
+      }
       // Print key to terminal
-      printf("\n%d", i) ;
+      // printf("\n%d", i) ;
       // Yield
       PT_YIELD_usec(10000) ;
     } // END WHILE(1)
@@ -208,6 +338,66 @@ static PT_THREAD (protothread_toggle25(struct pt *pt))
     PT_END(pt);
 } // end blink thread
 
+// ==================================================
+// === PLAYBACK THREAD 
+// ==================================================
+static PT_THREAD (protothread_playback(struct pt *pt))
+{
+  PT_BEGIN(pt);
+  while(1){
+    if (play_compose && !playback_active) {
+      //finished playing
+      if (compose_play_index >= current_key_index){
+        play_compose = false;
+        compose_play_index = 0;
+        playback_key = -1;
+        playback_index = 0;
+        sound_enabled = false;
+      }
+      else {
+        if (recording_valid[key_order_compose[compose_play_index]-1]){
+          playback_key = key_order_compose[compose_play_index];
+          playback_index = 0;
+          playback_active = true;
+          sound_enabled = true;
+
+        }
+        else{
+          compose_play_index++;
+        }
+        
+      }
+    }
+    //playback
+    else if (playback_active) {
+      if (playback_index < recording_length[playback_key-1]) {
+
+          float frequency = recordings[playback_key-1][playback_index];
+
+          phase_incr_main =
+              (frequency * two32) / Fs;
+          playback_index++;
+      }
+      else {
+          playback_active = false;
+
+          playback_key = -1;
+          playback_index = 0;
+          sound_enabled = false;
+          if (play_compose){
+            compose_play_index++;
+          }
+      }
+    }
+
+    
+    PT_YIELD_usec(1000) ;
+
+
+  }
+
+  PT_END(pt);
+}
 // ========================================
 // === core 0 main
 // ========================================
@@ -281,6 +471,7 @@ int main(){
   gpio_pull_up((BASE_KEYPAD_PIN+6)) ;
   // === config threads ========================
   pt_add_thread(protothread_toggle25);
+  pt_add_thread(protothread_playback);
   
   // === initalize the scheduler ===============
   pt_schedule_start ;
