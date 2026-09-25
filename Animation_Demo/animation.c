@@ -1,0 +1,421 @@
+
+/**
+ * Hunter Adams (vha3@cornell.edu)
+ * 
+ * This demonstration animates two balls bouncing about the screen.
+ * Through a serial interface, the user can change the ball color.
+ *
+ * HARDWARE CONNECTIONS
+  - GPIO 16 ---> VGA Hsync
+  - GPIO 17 ---> VGA Vsync
+  - GPIO 18 ---> VGA Green lo-bit --> 470 ohm resistor --> VGA_Green
+  - GPIO 19 ---> VGA Green hi_bit --> 330 ohm resistor --> VGA_Green
+  - GPIO 20 ---> 330 ohm resistor ---> VGA-Blue
+  - GPIO 21 ---> 330 ohm resistor ---> VGA-Red
+  - RP2040 GND ---> VGA-GND
+ *
+ * RESOURCES USED
+ *  - PIO state machines 0, 1, and 2 on PIO instance 0
+ *  - DMA channels (2, by claim mechanism)
+ *  - 153.6 kBytes of RAM (for pixel color data)
+ *
+ */
+
+// Include the VGA grahics library
+#include "VGA/vga16_graphics_v3.h"
+// Include standard libraries
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <string.h>
+// Include Pico libraries
+#include "pico/stdlib.h"
+#include "pico/divider.h"
+#include "pico/multicore.h"
+#include "pico/sync.h"
+// Include hardware libraries
+#include "hardware/pio.h"
+#include "hardware/dma.h"
+#include "hardware/clocks.h"
+#include "hardware/pll.h"
+// Include protothreads
+#include "pt_cornell_rp2040_v1_4.h"
+
+#include "hardware/gpio.h"
+#include "hardware/spi.h"
+
+// === the fixed point macros ========================================
+typedef signed int fix15 ;
+#define multfix15(a,b) ((fix15)((((signed long long)(a))*((signed long long)(b)))>>15))
+#define float2fix15(a) ((fix15)((a)*32768.0)) // 2^15
+#define fix2float15(a) ((float)(a)/32768.0)
+#define absfix15(a) abs(a) 
+#define int2fix15(a) ((fix15)(a << 15))
+#define fix2int15(a) ((int)(a >> 15))
+#define char2fix15(a) (fix15)(((fix15)(a)) << 15)
+#define divfix(a,b) (fix15)(div_s64s64( (((signed long long)(a)) << 15), ((signed long long)(b))))
+
+// Wall detection
+#define hitBottom(b) (b>int2fix15(380))
+#define hitTop(b) (b<int2fix15(100))
+#define hitLeft(a) (a<int2fix15(100))
+#define hitRight(a) (a>int2fix15(540))
+
+// uS per frame
+#define FRAME_RATE 33000
+
+// Number of samples per period in sine table
+#define SOUND_SIZE 256
+
+// A-channel, 1x, active
+#define DAC_config_chan_A 0b0011000000000000
+
+//SPI configurations
+#define PIN_MISO 4
+#define PIN_CS   5
+#define PIN_SCK  6
+#define PIN_MOSI 7
+#define SPI_PORT spi0
+
+
+// the color of the boid
+char color = WHITE ;
+
+// generate falling ball
+fix15 ball_x;
+fix15 ball_y;
+fix15 ball_vx;
+fix15 ball_vy;
+
+#define BALL_RADIUS 4
+#define PEG_RADIUS 6
+#define GRAVITY float2fix15(0.15)
+#define BOUNCINESS float2fix15(0.8)
+
+// Create a semaphore
+semaphore_t draw_semaphore ;
+
+// GPIO ISR. Toggles LED
+volatile int encoder_count = 0;
+
+
+unsigned short sound [SOUND_SIZE];
+int data_chan;
+
+
+void setupSound(){
+  // Setup SPI
+  spi_init(SPI_PORT, 20000000);
+  spi_set_format(SPI_PORT, 16, 0, 0, 0);
+
+  gpio_set_function(PIN_CS, GPIO_FUNC_SPI);
+  gpio_set_function(PIN_SCK, GPIO_FUNC_SPI);
+  gpio_set_function(PIN_MOSI, GPIO_FUNC_SPI);
+
+  // Make sine wave
+  for (int i = 0; i < SOUND_SIZE; i++) {
+      int value = 2047 * sin((float)i * 6.283 / SOUND_SIZE) + 2047;
+      sound[i] = DAC_config_chan_A | (value & 0x0fff);
+  }
+
+  // Get DMA channe;
+  data_chan = dma_claim_unused_channel(true);
+
+  // Setup DMA
+  dma_channel_config c = dma_channel_get_default_config(data_chan);
+
+  channel_config_set_transfer_data_size(&c, DMA_SIZE_16);
+  channel_config_set_read_increment(&c, true);
+  channel_config_set_write_increment(&c, false);
+
+  // run DMA at ~44 Hz
+  dma_timer_set_fraction(0, 0x0017, 0xffff);
+  channel_config_set_dreq(&c, 0x3b);
+
+  // configure DMA
+  dma_channel_configure(
+      data_chan,
+      &c,
+      &spi_get_hw(SPI_PORT)->dr,
+      sound,
+      SOUND_SIZE,
+      false
+  );
+}
+
+
+void playSound()
+{
+  dma_channel_set_read_addr(data_chan, sound, false);
+  dma_channel_set_trans_count(data_chan, SOUND_SIZE, true);
+}
+
+
+
+void gpio_callback(uint gpio, uint32_t event_mask) {
+  if (gpio_get(14))
+    encoder_count++;
+  else
+    encoder_count--;
+
+}
+
+// Create a boid
+void spawn_ball()
+{
+    ball_x = int2fix15(321);
+    ball_y = int2fix15(115);
+    ball_vx = (fix15)((rand() % 65535)+1);
+    if (rand() %2) {
+      ball_vx = -ball_vx;
+    }
+    ball_vy = 0;
+}
+
+// Draw the boundaries
+void drawArena() {
+  drawVLine(100, 100, 280, WHITE) ;
+  drawVLine(540, 100, 280, WHITE) ;
+  drawHLine(100, 100, 440, WHITE) ;
+  drawHLine(100, 380, 440, WHITE) ;
+
+  fillCircle(320, 190, PEG_RADIUS, WHITE); 
+
+}
+void draw_rotary_number(){
+  char text[20];
+  sprintf(text, "%d", encoder_count);
+  drawTextVGA437(10, 10, text, WHITE, BLACK);
+}
+
+// collision physics (based on pseudocode)
+void collisionPhysics()
+{
+  // Update ball position
+  ball_x = ball_x + ball_vx;
+  ball_y = ball_y + ball_vy;
+  
+  // peg coordinates
+  fix15 peg_x = int2fix15(320);
+  fix15 peg_y = int2fix15(190);
+
+  // Compute x and y distances between ball and peg
+  fix15 dx = ball_x - peg_x;
+  fix15 dy = ball_y - peg_y;
+
+  fix15 collision_distance = int2fix15(BALL_RADIUS + PEG_RADIUS);
+
+  // Are both distances less than collision distance?
+  if ((absfix15(dx) < collision_distance) &&
+    (absfix15(dy) < collision_distance)) {
+
+    // Compute distance between ball and peg
+    fix15 distance = float2fix15(
+        sqrt(
+            fix2float15(multfix15(dx, dx) + multfix15(dy, dy))
+        )
+    );
+
+    // Are we actually colliding?
+    if ((distance < collision_distance) && (distance != 0)) {
+        playSound();
+
+        // Normal vector from peg to ball
+        fix15 normal_x = divfix(dx, distance);
+        fix15 normal_y = divfix(dy, distance);
+
+        // Collision physics
+        fix15 intermediate_term = -2 * (
+            multfix15(normal_x, ball_vx) +
+            multfix15(normal_y, ball_vy)
+        );
+
+        // Move ball outside peg
+        ball_x = peg_x +
+            multfix15(normal_x,
+                      int2fix15(BALL_RADIUS + PEG_RADIUS + 1));
+
+        ball_y = peg_y +
+            multfix15(normal_y,
+                      int2fix15(BALL_RADIUS + PEG_RADIUS + 1));
+
+        // Update velocity
+        ball_vx = ball_vx +
+            multfix15(normal_x, intermediate_term);
+
+        ball_vy = ball_vy +
+            multfix15(normal_y, intermediate_term);
+
+        // Remove some energy
+        ball_vx = multfix15(BOUNCINESS, ball_vx);
+        ball_vy = multfix15(BOUNCINESS, ball_vy);
+    }
+  }
+
+  // Respawn if ball falls through bottom
+  if (hitBottom(ball_y)) {
+    ball_x = int2fix15(320);
+    ball_y = int2fix15(100);
+    ball_vx = (fix15)((rand() % 65535)+1);
+    if (rand() %2) {
+      ball_vx = -ball_vx;
+    }
+    ball_vy = 0;
+  }
+
+  // Bounce off sides
+  if (hitLeft(ball_x) || hitRight(ball_x)) {
+    ball_vx = -ball_vx;
+  }
+
+  // Bounce off top
+  if (hitTop(ball_y)) {
+    ball_vy = -ball_vy;
+  }
+
+  // Apply gravity
+  ball_vy = ball_vy + GRAVITY;
+}
+
+// ==================================================
+// === users serial input thread
+// ==================================================
+static PT_THREAD (protothread_serial(struct pt *pt))
+{
+    PT_BEGIN(pt);
+    // stores user input
+    static int user_input ;
+    // wait for 0.1 sec
+    PT_YIELD_usec(1000000) ;
+    // announce the threader version
+    sprintf(pt_serial_out_buffer, "Protothreads RP2040 v1.4\n\r");
+    // non-blocking write
+    serial_write ;
+      while(1) {
+        // print prompt
+        sprintf(pt_serial_out_buffer, "input a number in the range 1-15: ");
+        // non-blocking write
+        serial_write ;
+        // spawn a thread to do the non-blocking serial read
+        serial_read ;
+        // convert input string to number
+        sscanf(pt_serial_in_buffer,"%d", &user_input) ;
+        // update boid color
+        if ((user_input > 0) && (user_input < 16)) {
+          color = (char)user_input ;
+        }
+      } // END WHILE(1)
+  PT_END(pt);
+} // timer thread
+
+
+// Animation on core 0
+static PT_THREAD (protothread_anim(struct pt *pt))
+{
+    // Mark beginning of thread
+    PT_BEGIN(pt);
+
+    // Spawn a boid
+    spawn_ball();
+
+    while(1) {
+      // Wait for the signal that the buffer's changed
+      PT_YIELD_UNTIL(pt, draw_start_signal()) ;
+      // Clear the buffer
+      clearLowFrame(0, BLACK);
+      // Signal core 1 that it can start drawing
+      PT_SEM_SDK_SIGNAL(pt, &draw_semaphore) ;
+      // update boid's position and velocity
+      collisionPhysics();
+      // draw the boid at its new position
+      fillCircle(fix2int15(ball_x), fix2int15(ball_y), BALL_RADIUS, WHITE); 
+      // draw the boundaries
+      drawArena() ;
+      draw_rotary_number();
+     // NEVER exit while
+    } // END WHILE(1)
+  PT_END(pt);
+} // animation thread
+
+
+// Animation on core 1
+// static PT_THREAD (protothread_anim1(struct pt *pt))
+// {
+//     // Mark beginning of thread
+//     PT_BEGIN(pt);
+
+//     // Spawn a boid
+//     spawnBoid(&ball_x, &ball_y, &ball_vx, &ball_vy, 1);
+
+//     while(1) {
+//       // Wait for the signal from core 0
+//       PT_SEM_SDK_WAIT(pt, &draw_semaphore) ;
+//       // update boid's position and velocity
+//       wallsAndEdges(&ball_x, &ball_y, &ball_vx, &ball_vy) ;
+//       // draw the boid at its new position
+//       fillCircle(fix2int15(boid1_x), fix2int15(boid1_y), 15, color); 
+//      // NEVER exit while
+//     } // END WHILE(1)
+//   PT_END(pt);
+// } // animation thread
+
+// ========================================
+// === core 1 main -- started in main below
+// ========================================
+void core1_main(){
+  // Add animation thread
+  // pt_add_thread(protothread_anim1);
+  // Start the scheduler
+  pt_schedule_start ;
+
+}
+
+// ========================================
+// === main
+// ========================================
+// USE ONLY C-sdk library
+int main(){
+  set_sys_clock_khz(150000, true) ;
+  // initialize stio
+  stdio_init_all() ;
+
+  // initialize VGA
+  initVGA() ;
+
+  // Initialize the semaphore
+  // Arguments: pointer to sem, initial count, max count
+  sem_init(&draw_semaphore, 0, 1) ;
+  
+  //Setup Sound
+  setupSound();
+
+  // start core 1 
+  // multicore_reset_core1();
+  // multicore_launch_core1(&core1_main);
+  printf("GPIO interrupt\n");
+
+  gpio_init(15);
+  gpio_set_dir(15, GPIO_IN);
+  gpio_pull_up(15);
+
+  gpio_init(14);
+  gpio_set_dir(14, GPIO_IN);
+  gpio_pull_up(14);
+
+  gpio_init(25);
+  gpio_set_dir(25, GPIO_OUT);
+
+  gpio_set_irq_enabled_with_callback(
+      15,
+      GPIO_IRQ_EDGE_FALL,
+      true,
+      &gpio_callback
+  );
+
+  // add threads
+  pt_add_thread(protothread_serial);
+  pt_add_thread(protothread_anim);
+
+  // start scheduler
+  pt_schedule_start ;
+} 
