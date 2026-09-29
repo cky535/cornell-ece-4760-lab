@@ -56,10 +56,10 @@ typedef signed int fix15 ;
 #define divfix(a,b) (fix15)(div_s64s64( (((signed long long)(a)) << 15), ((signed long long)(b))))
 
 // Wall detection
-#define hitBottom(b) (b>int2fix15(380))
-#define hitTop(b) (b<int2fix15(100))
-#define hitLeft(a) (a<int2fix15(100))
-#define hitRight(a) (a>int2fix15(540))
+#define hitBottom(b) (b>int2fix15(400))
+#define hitTop(b) (b<int2fix15(85))
+#define hitLeft(a) (a<int2fix15(BALL_RADIUS))
+#define hitRight(a) (a>int2fix15(639-BALL_RADIUS))
 
 // uS per frame
 #define FRAME_RATE 33000
@@ -81,14 +81,17 @@ typedef signed int fix15 ;
 // the color of the boid
 char color = WHITE ;
 
-// generate falling ball
-#define MAX_BALLS 20
+
+#define MAX_BALLS 1000
 fix15 ball_x[MAX_BALLS];
 fix15 ball_y[MAX_BALLS];
 fix15 ball_vx[MAX_BALLS];
 fix15 ball_vy[MAX_BALLS];
 
-int num_balls = 10;
+#define NUM_PEGS 136
+
+int num_balls = 0;
+int total_fallen_through = 0;
 
 #define BALL_RADIUS 4
 #define PEG_RADIUS 6
@@ -98,6 +101,11 @@ int num_balls = 10;
 // DEFINE FOR PEGS
 #define NUM_ROWS 16
 #define PEGS_PER_ROW 12
+
+#define HIST_BINS 17
+#define HIST_BOTTOM 470
+#define HIST_HEIGHT 70
+int histogram[HIST_BINS] = {0};
 
 // Create a semaphore
 semaphore_t draw_semaphore ;
@@ -162,6 +170,7 @@ void gpio_callback(uint gpio, uint32_t event_mask) {
     encoder_count++;
   else
     encoder_count--;
+  num_balls = encoder_count;
 
 }
 
@@ -169,13 +178,9 @@ void gpio_callback(uint gpio, uint32_t event_mask) {
 void spawn_ball(int b)
 {
     ball_x[b] = int2fix15(320);
-    ball_y[b] = int2fix15(115);
+    ball_y[b] = int2fix15(85);
 
-    ball_vx[b] = (fix15)((rand() % 65535)+1);
-    if (rand() %2) {
-      ball_vx[b] = -ball_vx[b];
-    }
-    ball_vy[b] = 0;
+    ball_vx[b] = (fix15)((rand() % 0xFFFF)) - int2fix15(1);
 }
 
 // makes the 16 row galton board display
@@ -192,20 +197,47 @@ void setup_pegs(void) {
 
 // Draw the boundaries
 void drawArena() {
-  drawVLine(100, 100, 280, WHITE) ;
-  drawVLine(540, 100, 280, WHITE) ;
-  drawHLine(100, 100, 440, WHITE) ;
-  drawHLine(100, 380, 440, WHITE) ;
 
   setup_pegs();
 
   // fillCircle(320, 190, PEG_RADIUS, WHITE); 
 }
+void draw_hist(){
+  int max_count = 1;
 
-void draw_rotary_number(){
-  char text[20];
-  sprintf(text, "%d", encoder_count);
+  for (int i = 0; i < HIST_BINS; i++) {
+    if (histogram[i] > max_count) {
+        max_count = histogram[i]; 
+    }
+  }
+  for (int i = 0; i < HIST_BINS; i++) {
+    int height = histogram[i] * HIST_HEIGHT / max_count;
+
+    int first_peg_x = 320 - (15 * 38) / 2;
+    int bin_center_x = first_peg_x - 19 + i * 38;
+
+    fillRect(
+        bin_center_x - 30 / 2,
+        HIST_BOTTOM - height,
+        30, 
+        height,
+        WHITE
+    );
+    }
+}
+
+void update_display(){
+  char text[40];
+  sprintf(text, "Num_Balls: %d", encoder_count);
   drawTextVGA437(10, 10, text, WHITE, BLACK);
+
+  sprintf(text, "Total_fallen: %d", total_fallen_through);
+  drawTextVGA437(10, 25, text, WHITE, BLACK);
+
+  uint64_t seconds_elapsed = time_us_64() / 1000000;
+
+  sprintf(text, "Time: %llu s", seconds_elapsed);
+  drawTextVGA437(10, 40, text, WHITE, BLACK);
 }
 
 // collision physics (based on pseudocode)
@@ -214,15 +246,51 @@ void collisionPhysics(int b)
   // Update ball position
   ball_x[b] = ball_x[b] + ball_vx[b];
   ball_y[b] = ball_y[b] + ball_vy[b];
+
+
+  fix15 dx = 0;
+  fix15 dy = 0;
+
+  fix15 peg_x = 0;
+  fix15 peg_y = 0;
   
-  // peg coordinates
-  fix15 peg_x = int2fix15(320);
-  fix15 peg_y = int2fix15(190);
+  fix15 min_dist = int2fix15(10000);
+  // For efficiency, first see what row the ball is and only check that row
+  int row = (fix2int15(ball_y[b]) - 105) / 19;
+  for (int r = row; r <= row+1; r++){
+    if (r < 0 || r >= NUM_ROWS){
+      continue;
+    }
+    int first_x = 320 - (r * 38) / 2;
+    int peg = (fix2int15(ball_x[b]) - first_x + 19) / 38;
+    
+    if (peg < 0){
+      peg = 0;
+    }
+    if (peg > r){
+      peg = r;
+    }
+    fix15 current_peg_x = int2fix15(first_x + peg * 38);
 
-  // Compute x and y distances between ball and peg
-  fix15 dx = ball_x[b] - peg_x;
-  fix15 dy = ball_y[b] - peg_y;
+    fix15 current_peg_y = int2fix15(105 + r * 19);
 
+    fix15 current_dx = ball_x[b] - current_peg_x;
+    fix15 current_dy = ball_y[b] - current_peg_y;
+
+    fix15 dist_sq = multfix15(current_dx, current_dx) + multfix15(current_dy, current_dy);
+
+    // check if this row is better
+    if (dist_sq < min_dist) {
+      min_dist = dist_sq;
+
+      dx = current_dx;
+      dy = current_dy;
+
+      peg_x = current_peg_x;
+      peg_y = current_peg_y;
+    }
+
+  }
   fix15 collision_distance = int2fix15(BALL_RADIUS + PEG_RADIUS);
 
   // Are both distances less than collision distance?
@@ -238,49 +306,58 @@ void collisionPhysics(int b)
 
     // Are we actually colliding?
     if ((distance < collision_distance) && (distance != 0)) {
-        playSound();
+      playSound();
 
-        // Normal vector from peg to ball
-        fix15 normal_x = divfix(dx, distance);
-        fix15 normal_y = divfix(dy, distance);
+      // Normal vector from peg to ball
+      fix15 normal_x = divfix(dx, distance);
+      fix15 normal_y = divfix(dy, distance);
 
-        // Collision physics
-        fix15 intermediate_term = -2 * (
-            multfix15(normal_x, ball_vx[b]) +
-            multfix15(normal_y, ball_vy[b])
-        );
+      // Collision physics
+      fix15 intermediate_term = -2 * (
+          multfix15(normal_x, ball_vx[b]) +
+          multfix15(normal_y, ball_vy[b])
+      );
 
-        // Move ball outside peg
-        ball_x[b] = peg_x +
-            multfix15(normal_x,
-                      int2fix15(BALL_RADIUS + PEG_RADIUS + 1));
+      // Move ball outside peg
+      ball_x[b] = peg_x +
+          multfix15(normal_x,
+                    int2fix15(BALL_RADIUS + PEG_RADIUS + 1));
 
-        ball_y[b] = peg_y +
-            multfix15(normal_y,
-                      int2fix15(BALL_RADIUS + PEG_RADIUS + 1));
+      ball_y[b] = peg_y +
+          multfix15(normal_y,
+                    int2fix15(BALL_RADIUS + PEG_RADIUS + 1));
 
-        // Update velocity
-        ball_vx[b] = ball_vx[b] +
-            multfix15(normal_x, intermediate_term);
+      // Update velocity
+      ball_vx[b] = ball_vx[b] +
+          multfix15(normal_x, intermediate_term);
 
-        ball_vy[b] = ball_vy[b] +
-            multfix15(normal_y, intermediate_term);
+      ball_vy[b] = ball_vy[b] +
+          multfix15(normal_y, intermediate_term);
 
-        // Remove some energy
-        ball_vx[b] = multfix15(BOUNCINESS, ball_vx[b]);
-        ball_vy[b] = multfix15(BOUNCINESS, ball_vy[b]);
+      // Remove some energy
+      ball_vx[b] = multfix15(BOUNCINESS, ball_vx[b]);
+      ball_vy[b] = multfix15(BOUNCINESS, ball_vy[b]);
     }
   }
 
   // Respawn if ball falls through bottom
   if (hitBottom(ball_y[b])) {
-    ball_x[b] = int2fix15(320);
-    ball_y[b] = int2fix15(100);
-    ball_vx[b] = (fix15)((rand() % 65535)+1);
-    ball_vx[b] = float2fix15(
-        ((float)(rand() % 201) - 100.0f) / 1000.0f
-    );
-    ball_vy[b] = 0;
+    total_fallen_through++;
+
+    int first_x = 320 - (15 * 38) / 2;
+    int x = fix2int15(ball_x[b]);
+
+    int bin = (x - first_x + 19) / 38;
+
+    if (bin < 0)
+        bin = 0;
+
+    if (bin >= HIST_BINS)
+        bin = HIST_BINS - 1;
+
+    histogram[bin]++;
+    spawn_ball(b);
+    
   }
 
   // Bounce off sides
@@ -336,7 +413,7 @@ static PT_THREAD (protothread_anim(struct pt *pt))
     PT_BEGIN(pt);
 
     // Spawn a boid
-    for (int b = 0; b < num_balls; b++) {
+    for (int b = 0; b < MAX_BALLS; b++) {
         spawn_ball(b);
     }
 
@@ -357,8 +434,9 @@ static PT_THREAD (protothread_anim(struct pt *pt))
 
       // draw the boundaries
       drawArena() ;
-      draw_rotary_number();
-     // NEVER exit while
+      update_display();
+      draw_hist();
+      // NEVER exit while
     } // END WHILE(1)
   PT_END(pt);
 } // animation thread
