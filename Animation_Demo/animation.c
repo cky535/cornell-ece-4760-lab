@@ -90,7 +90,7 @@ fix15 ball_vy[MAX_BALLS];
 
 #define NUM_PEGS 136
 
-int num_balls = 0;
+int num_balls = 1002;
 int total_fallen_through = 0;
 
 #define BALL_RADIUS 4
@@ -228,7 +228,7 @@ void draw_hist(){
 
 void update_display(){
   char text[40];
-  sprintf(text, "Num_Balls: %d", encoder_count);
+  sprintf(text, "Num_Balls: %d", num_balls);
   drawTextVGA437(10, 10, text, WHITE, BLACK);
 
   sprintf(text, "Total_fallen: %d", total_fallen_through);
