@@ -82,16 +82,18 @@ typedef signed int fix15 ;
 char color = WHITE ;
 
 
-#define MAX_BALLS 1000
+#define MAX_BALLS 10000
 fix15 ball_x[MAX_BALLS];
 fix15 ball_y[MAX_BALLS];
 fix15 ball_vx[MAX_BALLS];
 fix15 ball_vy[MAX_BALLS];
 
 #define NUM_PEGS 136
+#define NUM_INITIAL_BALLS 1180
 
-int num_balls = 1002;
+int num_balls = NUM_INITIAL_BALLS;
 int total_fallen_through = 0;
+bool finished_sound = true;
 
 #define BALL_RADIUS 4
 #define PEG_RADIUS 6
@@ -111,7 +113,7 @@ int histogram[HIST_BINS] = {0};
 semaphore_t draw_semaphore ;
 
 // GPIO ISR. Toggles LED
-volatile int encoder_count = 0;
+volatile int encoder_count = NUM_INITIAL_BALLS;
 
 
 unsigned short sound [SOUND_SIZE];
@@ -161,8 +163,10 @@ void setupSound(){
 
 void playSound()
 {
-  dma_channel_set_read_addr(data_chan, sound, false);
-  dma_channel_set_trans_count(data_chan, SOUND_SIZE, true);
+  if (!dma_channel_is_busy(data_chan)){
+    dma_channel_set_read_addr(data_chan, sound, false);
+    dma_channel_set_trans_count(data_chan, SOUND_SIZE, true);
+  }
 }
 
 void gpio_callback(uint gpio, uint32_t event_mask) {
@@ -508,6 +512,10 @@ int main(){
 
   gpio_init(25);
   gpio_set_dir(25, GPIO_OUT);
+
+  gpio_init(13);
+  gpio_set_dir(13, GPIO_IN);
+  gpio_pull_up(13);
 
   gpio_set_irq_enabled_with_callback(
       15,
