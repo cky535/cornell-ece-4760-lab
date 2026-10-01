@@ -81,6 +81,7 @@ typedef signed int fix15 ;
 // the color of the boid
 char color = WHITE ;
 
+volatile bool button_mode = true;
 
 #define MAX_BALLS 10000
 fix15 ball_x[MAX_BALLS];
@@ -89,7 +90,7 @@ fix15 ball_vx[MAX_BALLS];
 fix15 ball_vy[MAX_BALLS];
 
 #define NUM_PEGS 136
-#define NUM_INITIAL_BALLS 1180
+#define NUM_INITIAL_BALLS 2200
 
 int num_balls = NUM_INITIAL_BALLS;
 int total_fallen_through = 0;
@@ -98,11 +99,20 @@ bool finished_sound = true;
 #define BALL_RADIUS 4
 #define PEG_RADIUS 6
 #define GRAVITY float2fix15(0.37)
-#define BOUNCINESS float2fix15(0.5)
+fix15 bounciness = float2fix15(0.5);
 
 // DEFINE FOR PEGS
 #define NUM_ROWS 16
 #define PEGS_PER_ROW 12
+
+#define NOT_PRESSED 0
+#define MAYBE_PRESSED 1
+#define PRESSED 2
+#define MAYBE_UNPRESSED 3
+
+
+volatile int debounce_state = NOT_PRESSED;
+volatile bool button_press_event = false;
 
 #define HIST_BINS 17
 #define HIST_BOTTOM 470
@@ -111,10 +121,6 @@ int histogram[HIST_BINS] = {0};
 
 // Create a semaphore
 semaphore_t draw_semaphore ;
-
-// GPIO ISR. Toggles LED
-volatile int encoder_count = NUM_INITIAL_BALLS;
-
 
 unsigned short sound [SOUND_SIZE];
 int data_chan;
@@ -170,12 +176,27 @@ void playSound()
 }
 
 void gpio_callback(uint gpio, uint32_t event_mask) {
-  if (gpio_get(14))
-    encoder_count++;
-  else
-    encoder_count--;
-  num_balls = encoder_count;
-
+  for (int i = 0; i < HIST_BINS; i++) {
+    histogram[i] = 0;
+  }
+  total_fallen_through = 0;
+  if (gpio_get(14)) {
+    if (button_mode) {
+      num_balls+=5;
+    }
+    else {
+      bounciness += float2fix15(0.01);
+    }
+  }
+  else {
+    if (button_mode) {
+      num_balls-=5;
+    }
+    else {
+      bounciness -= float2fix15(0.01);
+    }  
+  }
+  
 }
 
 // Create a boid
@@ -197,6 +218,48 @@ void setup_pegs(void) {
       fillCircle(x, y, PEG_RADIUS, WHITE);
     }
   }
+}
+void button_press(void){
+bool button_pressed = (gpio_get(13) == 0);
+
+  switch (debounce_state) {
+
+    case NOT_PRESSED:
+      if (button_pressed) {
+        debounce_state = MAYBE_PRESSED;
+      }
+      break;
+
+    case MAYBE_PRESSED:
+      if (button_pressed) {
+        debounce_state = PRESSED;
+        button_mode = !button_mode;
+
+        for (int i = 0; i < HIST_BINS; i++) {
+          histogram[i] = 0;
+        }
+        total_fallen_through = 0;
+      }
+      else {
+        debounce_state = NOT_PRESSED;
+      }
+      break;
+
+    case PRESSED:
+      if (!button_pressed) {
+        debounce_state = MAYBE_UNPRESSED;
+      }
+      break;
+
+    case MAYBE_UNPRESSED:
+      if (!button_pressed) {
+        debounce_state = NOT_PRESSED;
+      }
+      else {
+        debounce_state = PRESSED;
+      }
+      break;
+    }
 }
 
 // Draw the boundaries
@@ -220,7 +283,7 @@ void draw_hist(){
     int first_peg_x = 320 - (15 * 38) / 2;
     int bin_center_x = first_peg_x - 19 + i * 38;
 
-    fillRect(
+    drawRect(
         bin_center_x - 30 / 2,
         HIST_BOTTOM - height,
         30, 
@@ -234,14 +297,17 @@ void update_display(){
   char text[40];
   sprintf(text, "Num_Balls: %d", num_balls);
   drawTextVGA437(10, 10, text, WHITE, BLACK);
+  
+  sprintf(text, "Bounciness: %.2f", fix2float15(bounciness));
+  drawTextVGA437(10, 25, text, WHITE, BLACK);
 
   sprintf(text, "Total_fallen: %d", total_fallen_through);
-  drawTextVGA437(10, 25, text, WHITE, BLACK);
+  drawTextVGA437(10, 40, text, WHITE, BLACK);
 
   uint64_t seconds_elapsed = time_us_64() / 1000000;
 
   sprintf(text, "Time: %llu s", seconds_elapsed);
-  drawTextVGA437(10, 40, text, WHITE, BLACK);
+  drawTextVGA437(10, 55, text, WHITE, BLACK);
 }
 
 // collision physics (based on pseudocode)
@@ -302,11 +368,7 @@ void collisionPhysics(int b)
     (absfix15(dy) < collision_distance)) {
 
     // Compute distance between ball and peg
-    fix15 distance = float2fix15(
-        sqrt(
-            fix2float15(multfix15(dx, dx) + multfix15(dy, dy))
-        )
-    );
+    fix15 distance = float2fix15(sqrt(fix2float15(multfix15(dx, dx) + multfix15(dy, dy))));
 
     // Are we actually colliding?
     if ((distance < collision_distance) && (distance != 0)) {
@@ -339,8 +401,8 @@ void collisionPhysics(int b)
           multfix15(normal_y, intermediate_term);
 
       // Remove some energy
-      ball_vx[b] = multfix15(BOUNCINESS, ball_vx[b]);
-      ball_vy[b] = multfix15(BOUNCINESS, ball_vy[b]);
+      ball_vx[b] = multfix15(bounciness, ball_vx[b]);
+      ball_vy[b] = multfix15(bounciness, ball_vy[b]);
     }
   }
 
@@ -413,66 +475,78 @@ static PT_THREAD (protothread_serial(struct pt *pt))
 // Animation on core 0
 static PT_THREAD (protothread_anim(struct pt *pt))
 {
-    // Mark beginning of thread
-    PT_BEGIN(pt);
+  // Mark beginning of thread
+  PT_BEGIN(pt);
 
-    // Spawn a boid
-    for (int b = 0; b < MAX_BALLS; b++) {
-        spawn_ball(b);
+  // Spawn a boid
+  for (int b = 0; b < MAX_BALLS; b++) {
+      spawn_ball(b);
+  }
+
+  while(1) {
+    // Wait for the signal that the buffer's changed
+    PT_YIELD_UNTIL(pt, draw_start_signal()) ;
+    uint64_t frame_start = time_us_64();
+    // Clear the buffer
+    clearLowFrame(0, BLACK);
+    // Signal core 1 that it can start drawing
+    PT_SEM_SDK_SIGNAL(pt, &draw_semaphore) ;
+
+    // draw the boundaries
+    drawArena() ;
+    update_display();
+    uint64_t frame_time = time_us_64() - frame_start;
+
+    
+    for (int b = num_balls/2; b < num_balls; b++) {
+      // update boid's position and velocity
+      collisionPhysics(b);
+      // draw the boid at its new position
+      fillCircle(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS, WHITE); 
+    }      // draw the boid at its new position
+    if (frame_time > 16667) {
+      gpio_put(25, 1);
     }
-
-    while(1) {
-      // Wait for the signal that the buffer's changed
-      PT_YIELD_UNTIL(pt, draw_start_signal()) ;
-      // Clear the buffer
-      clearLowFrame(0, BLACK);
-      // Signal core 1 that it can start drawing
-      PT_SEM_SDK_SIGNAL(pt, &draw_semaphore) ;
-
-      for (int b = 0; b < num_balls; b++) {
-        // update boid's position and velocity
-        collisionPhysics(b);
-        // draw the boid at its new position
-        fillCircle(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS, WHITE); 
-      }
-
-      // draw the boundaries
-      drawArena() ;
-      update_display();
-      draw_hist();
-      // NEVER exit while
-    } // END WHILE(1)
+    else {
+      gpio_put(25, 0);
+    }
+    // NEVER exit while
+  } // END WHILE(1)
   PT_END(pt);
 } // animation thread
 
 
 // Animation on core 1
-// static PT_THREAD (protothread_anim1(struct pt *pt))
-// {
-//     // Mark beginning of thread
-//     PT_BEGIN(pt);
+static PT_THREAD (protothread_anim1(struct pt *pt))
+{
+    // Mark beginning of thread
+    PT_BEGIN(pt);
 
-//     // Spawn a boid
-//     spawnBoid(&ball_x, &ball_y, &ball_vx, &ball_vy, 1);
+    // Spawn a boid
+    while(1) {
+      // Wait for the signal from core 0
+      PT_SEM_SDK_WAIT(pt, &draw_semaphore) ;
+      // update boid's position and velocity
+      button_press();
+      draw_hist();
 
-//     while(1) {
-//       // Wait for the signal from core 0
-//       PT_SEM_SDK_WAIT(pt, &draw_semaphore) ;
-//       // update boid's position and velocity
-//       wallsAndEdges(&ball_x, &ball_y, &ball_vx, &ball_vy) ;
-//       // draw the boid at its new position
-//       fillCircle(fix2int15(boid1_x), fix2int15(boid1_y), 15, color); 
-//      // NEVER exit while
-//     } // END WHILE(1)
-//   PT_END(pt);
-// } // animation thread
+      for (int b = 0; b < num_balls/2; b++) {
+        // update boid's position and velocity
+        collisionPhysics(b);
+        // draw the boid at its new position
+        fillCircle(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS, WHITE); 
+      }      // draw the boid at its new position
+     // NEVER exit while
+    } // END WHILE(1)
+  PT_END(pt);
+} // animation thread
 
 // ========================================
 // === core 1 main -- started in main below
 // ========================================
 void core1_main(){
   // Add animation thread
-  // pt_add_thread(protothread_anim1);
+  pt_add_thread(protothread_anim1);
   // Start the scheduler
   pt_schedule_start ;
 
@@ -498,8 +572,8 @@ int main(){
   setupSound();
 
   // start core 1 
-  // multicore_reset_core1();
-  // multicore_launch_core1(&core1_main);
+  multicore_reset_core1();
+  multicore_launch_core1(&core1_main);
   printf("GPIO interrupt\n");
 
   gpio_init(15);
