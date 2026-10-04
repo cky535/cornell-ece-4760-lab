@@ -52,7 +52,8 @@ target_link_libraries(  VGA_Animation_Demo
                         hardware_irq
                         hardware_clocks
                         hardware_pll
-                        hardware_spi)
+                        hardware_spi
+                        hardware_vreg)
 
 # must match with executable name
 pico_add_extra_outputs(VGA_Animation_Demo)

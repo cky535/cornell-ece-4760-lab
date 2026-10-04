@@ -44,6 +44,9 @@
 #include "hardware/gpio.h"
 #include "hardware/spi.h"
 
+#include "hardware/vreg.h"
+
+
 // === the fixed point macros ========================================
 typedef signed int fix15 ;
 #define multfix15(a,b) ((fix15)((((signed long long)(a))*((signed long long)(b)))>>15))
@@ -77,6 +80,10 @@ typedef signed int fix15 ;
 #define PIN_MOSI 7
 #define SPI_PORT spi0
 
+// alpha max beta min
+#define ALPHA float2fix15(0.960)
+#define BETA float2fix15(0.398)
+
 // DEFINE FOR BALLS
 // the color of the boid
 char color = WHITE ;
@@ -90,7 +97,7 @@ fix15 ball_vx[MAX_BALLS];
 fix15 ball_vy[MAX_BALLS];
 
 #define NUM_PEGS 136
-#define NUM_INITIAL_BALLS 2200
+#define NUM_INITIAL_BALLS 6000
 
 int num_balls = NUM_INITIAL_BALLS;
 int total_fallen_through = 0;
@@ -347,7 +354,8 @@ void collisionPhysics(int b)
     fix15 current_dx = ball_x[b] - current_peg_x;
     fix15 current_dy = ball_y[b] - current_peg_y;
 
-    fix15 dist_sq = multfix15(current_dx, current_dx) + multfix15(current_dy, current_dy);
+    fix15 dist_sq = multfix15(current_dx, current_dx) +
+                multfix15(current_dy, current_dy);
 
     // check if this row is better
     if (dist_sq < min_dist) {
@@ -359,24 +367,30 @@ void collisionPhysics(int b)
       peg_x = current_peg_x;
       peg_y = current_peg_y;
     }
-
   }
+  
   fix15 collision_distance = int2fix15(BALL_RADIUS + PEG_RADIUS);
 
-  // Are both distances less than collision distance?
-  if ((absfix15(dx) < collision_distance) &&
-    (absfix15(dy) < collision_distance)) {
+  fix15 abs_dx = absfix15(dx);
+  fix15 abs_dy = absfix15(dy);
 
-    // Compute distance between ball and peg
-    fix15 distance = float2fix15(sqrt(fix2float15(multfix15(dx, dx) + multfix15(dy, dy))));
+  fix15 max_val = (abs_dx > abs_dy) ? abs_dx : abs_dy;
+  fix15 min_val = (abs_dx > abs_dy) ? abs_dy : abs_dx;
 
-    // Are we actually colliding?
+  fix15 distance = multfix15(ALPHA, max_val) + multfix15(BETA, min_val);
+
+  // distances < collision distance?
+  if ((abs_dx < collision_distance) && (abs_dy < collision_distance)) {
+
     if ((distance < collision_distance) && (distance != 0)) {
       playSound();
 
       // Normal vector from peg to ball
-      fix15 normal_x = divfix(dx, distance);
-      fix15 normal_y = divfix(dy, distance);
+      // fix15 normal_x = divfix(dx, distance);
+      // fix15 normal_y = divfix(dy, distance);
+      fix15 inverse_distance = divfix(int2fix15(1), distance);
+      fix15 normal_x = multfix15(dx, inverse_distance);
+      fix15 normal_y = multfix15(dy, inverse_distance);
 
       // Collision physics
       fix15 intermediate_term = -2 * (
@@ -495,7 +509,6 @@ static PT_THREAD (protothread_anim(struct pt *pt))
     // draw the boundaries
     drawArena() ;
     update_display();
-    uint64_t frame_time = time_us_64() - frame_start;
 
     
     for (int b = num_balls/2; b < num_balls; b++) {
@@ -504,6 +517,9 @@ static PT_THREAD (protothread_anim(struct pt *pt))
       // draw the boid at its new position
       fillCircle(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS, WHITE); 
     }      // draw the boid at its new position
+
+    uint64_t frame_time = time_us_64() - frame_start;
+
     if (frame_time > 16667) {
       gpio_put(25, 1);
     }
@@ -557,7 +573,10 @@ void core1_main(){
 // ========================================
 // USE ONLY C-sdk library
 int main(){
-  set_sys_clock_khz(150000, true) ;
+  
+  // Set the internal core voltage regulator to 1.30V
+  vreg_set_voltage(VREG_VOLTAGE_1_30);
+  set_sys_clock_khz(375000, true) ;
   // initialize stio
   stdio_init_all() ;
 
