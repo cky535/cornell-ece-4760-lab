@@ -97,7 +97,7 @@ fix15 ball_vx[MAX_BALLS];
 fix15 ball_vy[MAX_BALLS];
 
 #define NUM_PEGS 136
-#define NUM_INITIAL_BALLS 6800
+#define NUM_INITIAL_BALLS 9300
 
 int num_balls = NUM_INITIAL_BALLS;
 int total_fallen_through = 0;
@@ -135,7 +135,26 @@ int data_chan;
 
 // Make draw circle more efficient
 static const int ball_widths_per_row[9] = {5,7,9,9,9,9,7,5};
+static const int peg_widths_per_row[13] = {1, 7, 9, 10, 11, 11, 12, 11, 11, 10, 9, 7, 1};
 
+void fastFillBalls(int x, int y, int radius){
+  for (int row = 0; row < 9; row++) {
+    int width = ball_widths_per_row[row];
+    int start_x = x - width / 2;
+    int draw_y = y + row - 4;
+
+    drawHLine(start_x, draw_y, width, WHITE);
+    }
+}
+void fastFillPegs(int x, int y, int radius){
+  for (int row = 0; row < 13; row++) {
+    int width = peg_widths_per_row[row];
+    int start_x = x - width / 2;
+    int draw_y = y + row - 6;
+
+    drawHLine(start_x, draw_y, width, WHITE);
+    }
+}
 
 void setupSound(){
   // Setup SPI
@@ -226,7 +245,7 @@ void setup_pegs(void) {
     for (int peg = 0; peg < num_pegs; peg++) {
       int x = 320 - (row*38)/2 + peg*38;
       int y = 105 + row*19;
-      fillCircle(x, y, PEG_RADIUS, WHITE);
+      drawCircle(x, y, PEG_RADIUS, WHITE);
     }
   }
 }
@@ -304,15 +323,6 @@ void draw_hist(){
     }
 }
 
-void fastFill(int x, int y, int radius){
-  for (int row = 0; row < 9; row++) {
-    int width = ball_widths_per_row[row];
-    int start_x = x - width / 2;
-    int draw_y = y + row - 4;
-
-    drawHLine(start_x, draw_y, width, WHITE);
-    }
-}
 void update_display(){
   char text[40];
   sprintf(text, "Num_Balls: %d", num_balls);
@@ -396,6 +406,7 @@ void collisionPhysics(int b)
   if ((abs_dx < collision_distance) && (abs_dy < collision_distance)) {
 
     if ((distance < collision_distance) && (distance != 0)) {
+      
       playSound();
 
       // Normal vector from peg to ball
@@ -528,7 +539,7 @@ static PT_THREAD (protothread_anim(struct pt *pt))
       // update boid's position and velocity
       collisionPhysics(b);
       // draw the boid at its new position
-      fastFill(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS); 
+      fastFillBalls(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS); 
     }      // draw the boid at its new position
 
     uint64_t frame_time = time_us_64() - frame_start;
@@ -563,7 +574,7 @@ static PT_THREAD (protothread_anim1(struct pt *pt))
         // update boid's position and velocity
         collisionPhysics(b);
         // draw the boid at its new position
-        fastFill(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS); 
+        fastFillBalls(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS); 
       }      // draw the boid at its new position
      // NEVER exit while
     } // END WHILE(1)
