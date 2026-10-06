@@ -97,7 +97,7 @@ fix15 ball_vx[MAX_BALLS];
 fix15 ball_vy[MAX_BALLS];
 
 #define NUM_PEGS 136
-#define NUM_INITIAL_BALLS 6000
+#define NUM_INITIAL_BALLS 6800
 
 int num_balls = NUM_INITIAL_BALLS;
 int total_fallen_through = 0;
@@ -131,6 +131,10 @@ semaphore_t draw_semaphore ;
 
 unsigned short sound [SOUND_SIZE];
 int data_chan;
+
+
+// Make draw circle more efficient
+static const int ball_widths_per_row[9] = {5,7,9,9,9,9,7,5};
 
 
 void setupSound(){
@@ -300,6 +304,15 @@ void draw_hist(){
     }
 }
 
+void fastFill(int x, int y, int radius){
+  for (int row = 0; row < 9; row++) {
+    int width = ball_widths_per_row[row];
+    int start_x = x - width / 2;
+    int draw_y = y + row - 4;
+
+    drawHLine(start_x, draw_y, width, WHITE);
+    }
+}
 void update_display(){
   char text[40];
   sprintf(text, "Num_Balls: %d", num_balls);
@@ -515,7 +528,7 @@ static PT_THREAD (protothread_anim(struct pt *pt))
       // update boid's position and velocity
       collisionPhysics(b);
       // draw the boid at its new position
-      fillCircle(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS, WHITE); 
+      fastFill(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS); 
     }      // draw the boid at its new position
 
     uint64_t frame_time = time_us_64() - frame_start;
@@ -550,7 +563,7 @@ static PT_THREAD (protothread_anim1(struct pt *pt))
         // update boid's position and velocity
         collisionPhysics(b);
         // draw the boid at its new position
-        fillCircle(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS, WHITE); 
+        fastFill(fix2int15(ball_x[b]), fix2int15(ball_y[b]), BALL_RADIUS); 
       }      // draw the boid at its new position
      // NEVER exit while
     } // END WHILE(1)
