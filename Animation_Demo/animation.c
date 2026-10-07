@@ -23,6 +23,8 @@
 
 // Include the VGA grahics library
 #include "VGA/vga16_graphics_v3.h"
+extern char * current_draw_buffer;
+
 // Include standard libraries
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,20 +92,20 @@ char color = WHITE ;
 
 volatile bool button_mode = true;
 
-#define MAX_BALLS 10000
+#define MAX_BALLS 12900
 fix15 ball_x[MAX_BALLS];
 fix15 ball_y[MAX_BALLS];
 fix15 ball_vx[MAX_BALLS];
 fix15 ball_vy[MAX_BALLS];
 
 #define NUM_PEGS 136
-#define NUM_INITIAL_BALLS 9300
+#define NUM_INITIAL_BALLS 12500
 
 int num_balls = NUM_INITIAL_BALLS;
 int total_fallen_through = 0;
 bool finished_sound = true;
 
-#define BALL_RADIUS 4
+#define BALL_RADIUS 2
 #define PEG_RADIUS 6
 #define GRAVITY float2fix15(0.37)
 fix15 bounciness = float2fix15(0.5);
@@ -138,23 +140,30 @@ static const int ball_widths_per_row[9] = {5,7,9,9,9,9,7,5};
 static const int peg_widths_per_row[13] = {1, 7, 9, 10, 11, 11, 12, 11, 11, 10, 9, 7, 1};
 
 void fastFillBalls(int x, int y, int radius){
-  for (int row = 0; row < 9; row++) {
-    int width = ball_widths_per_row[row];
-    int start_x = x - width / 2;
-    int draw_y = y + row - 4;
+  // for (int row = 0; row < 9; row++) {
+  //   int width = ball_widths_per_row[row];
+  //   int start_x = x - width / 2;
+  //   int draw_y = y + row - 4;
 
-    drawHLine(start_x, draw_y, width, WHITE);
-    }
-}
-void fastFillPegs(int x, int y, int radius){
-  for (int row = 0; row < 13; row++) {
-    int width = peg_widths_per_row[row];
-    int start_x = x - width / 2;
-    int draw_y = y + row - 6;
+  //   drawHLine(start_x, draw_y, width, WHITE);
+  // }
 
-    drawHLine(start_x, draw_y, width, WHITE);
-    }
+  // use memset bc faster than for loop
+  short both_color = WHITE | (WHITE << 4);
+  memset(current_draw_buffer + 320*(y-2) + ((x-2) >> 1), both_color, 2);
+  memset(current_draw_buffer + 320*(y-1) + ((x-2) >> 1), both_color, 2);
+  memset(current_draw_buffer + 320*y + ((x-2) >> 1), both_color, 2);
+  memset(current_draw_buffer + 320*(y+1) + ((x-2) >> 1), both_color, 2);
 }
+// void fastFillPegs(int x, int y, int radius){
+//   for (int row = 0; row < 13; row++) {
+//     int width = peg_widths_per_row[row];
+//     int start_x = x - width / 2;
+//     int draw_y = y + row - 6;
+
+//     drawHLine(start_x, draw_y, width, WHITE);
+//     }
+// }
 
 void setupSound(){
   // Setup SPI
@@ -377,8 +386,7 @@ void collisionPhysics(int b)
     fix15 current_dx = ball_x[b] - current_peg_x;
     fix15 current_dy = ball_y[b] - current_peg_y;
 
-    fix15 dist_sq = multfix15(current_dx, current_dx) +
-                multfix15(current_dy, current_dy);
+    fix15 dist_sq = multfix15(current_dx, current_dx) + multfix15(current_dy, current_dy);
 
     // check if this row is better
     if (dist_sq < min_dist) {
@@ -417,26 +425,17 @@ void collisionPhysics(int b)
       fix15 normal_y = multfix15(dy, inverse_distance);
 
       // Collision physics
-      fix15 intermediate_term = -2 * (
-          multfix15(normal_x, ball_vx[b]) +
-          multfix15(normal_y, ball_vy[b])
-      );
+      fix15 intermediate_term = -2 * (multfix15(normal_x, ball_vx[b]) + multfix15(normal_y, ball_vy[b]));
 
       // Move ball outside peg
-      ball_x[b] = peg_x +
-          multfix15(normal_x,
-                    int2fix15(BALL_RADIUS + PEG_RADIUS + 1));
+      ball_x[b] = peg_x + multfix15(normal_x, int2fix15(BALL_RADIUS + PEG_RADIUS + 1));
 
-      ball_y[b] = peg_y +
-          multfix15(normal_y,
-                    int2fix15(BALL_RADIUS + PEG_RADIUS + 1));
+      ball_y[b] = peg_y + multfix15(normal_y, int2fix15(BALL_RADIUS + PEG_RADIUS + 1));
 
       // Update velocity
-      ball_vx[b] = ball_vx[b] +
-          multfix15(normal_x, intermediate_term);
+      ball_vx[b] = ball_vx[b] + multfix15(normal_x, intermediate_term);
 
-      ball_vy[b] = ball_vy[b] +
-          multfix15(normal_y, intermediate_term);
+      ball_vy[b] = ball_vy[b] + multfix15(normal_y, intermediate_term);
 
       // Remove some energy
       ball_vx[b] = multfix15(bounciness, ball_vx[b]);
