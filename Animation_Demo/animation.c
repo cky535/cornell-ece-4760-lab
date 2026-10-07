@@ -99,7 +99,7 @@ fix15 ball_vx[MAX_BALLS];
 fix15 ball_vy[MAX_BALLS];
 
 #define NUM_PEGS 136
-#define NUM_INITIAL_BALLS 12500
+#define NUM_INITIAL_BALLS 12800
 
 int num_balls = NUM_INITIAL_BALLS;
 int total_fallen_through = 0;
@@ -329,7 +329,19 @@ void draw_hist(){
         height,
         WHITE
     );
+
+    // Display count underneath each histogram bar
+    char count_text[20];
+
+    if (histogram[i] >= 1000) {
+      sprintf(count_text, "%.1fk", histogram[i] / 1000.0);
     }
+    else {
+      sprintf(count_text, "%d", histogram[i]);
+    }
+
+    drawTextGLCD(bin_center_x - 13, HIST_BOTTOM - 5, count_text, WHITE, BLACK);
+  }
 }
 
 void update_display(){
