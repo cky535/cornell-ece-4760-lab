@@ -50,15 +50,26 @@ extern char * current_draw_buffer;
 
 
 // === the fixed point macros ========================================
-typedef signed int fix15 ;
-#define multfix15(a,b) ((fix15)((((signed long long)(a))*((signed long long)(b)))>>15))
-#define float2fix15(a) ((fix15)((a)*32768.0)) // 2^15
-#define fix2float15(a) ((float)(a)/32768.0)
-#define absfix15(a) abs(a) 
-#define int2fix15(a) ((fix15)(a << 15))
-#define fix2int15(a) ((int)(a >> 15))
-#define char2fix15(a) (fix15)(((fix15)(a)) << 15)
-#define divfix(a,b) (fix15)(div_s64s64( (((signed long long)(a)) << 15), ((signed long long)(b))))
+// typedef signed int fix15 ;
+// #define multfix15(a,b) ((fix15)((((signed long long)(a))*((signed long long)(b)))>>15))
+// #define float2fix15(a) ((fix15)((a)*32768.0)) // 2^15
+// #define fix2float15(a) ((float)(a)/32768.0)
+// #define absfix15(a) abs(a) 
+// #define int2fix15(a) ((fix15)(a << 15))
+// #define fix2int15(a) ((int)(a >> 15))
+// #define char2fix15(a) (fix15)(((fix15)(a)) << 15)
+// #define divfix(a,b) (fix15)(div_s64s64( (((signed long long)(a)) << 15), ((signed long long)(b))))
+
+typedef signed short fix15;
+
+#define multfix15(a,b) ((fix15)((((signed long long)(a))*((signed long long)(b))) >> 5))
+#define float2fix15(a) ((fix15)((a) * 32.0f))
+#define fix2float15(a) ((float)(a) / 32.0f)
+#define absfix15(a) abs(a)
+#define int2fix15(a) ((fix15)((a) << 5))
+#define fix2int15(a) ((int)((a) >> 5))
+#define char2fix15(a) ((fix15)(((fix15)(a)) << 5))
+#define divfix(a,b) ((fix15)((((signed long long)(a)) << 5) / (signed long long)(b)))
 
 // Wall detection
 #define hitBottom(b) (b>int2fix15(400))
@@ -83,8 +94,11 @@ typedef signed int fix15 ;
 #define SPI_PORT spi0
 
 // alpha max beta min
-#define ALPHA float2fix15(0.960)
-#define BETA float2fix15(0.398)
+// #define ALPHA float2fix15(0.960)
+// #define BETA float2fix15(0.398)
+
+#define ALPHA 31
+#define BETA 13
 
 // DEFINE FOR BALLS
 // the color of the boid
@@ -92,14 +106,14 @@ char color = WHITE ;
 
 volatile bool button_mode = true;
 
-#define MAX_BALLS 12900
+#define MAX_BALLS 26000
 fix15 ball_x[MAX_BALLS];
 fix15 ball_y[MAX_BALLS];
 fix15 ball_vx[MAX_BALLS];
 fix15 ball_vy[MAX_BALLS];
 
 #define NUM_PEGS 136
-#define NUM_INITIAL_BALLS 12800
+#define NUM_INITIAL_BALLS 25000
 
 int num_balls = NUM_INITIAL_BALLS;
 int total_fallen_through = 0;
@@ -107,8 +121,9 @@ bool finished_sound = true;
 
 #define BALL_RADIUS 2
 #define PEG_RADIUS 6
-#define GRAVITY float2fix15(0.37)
-fix15 bounciness = float2fix15(0.5);
+// #define GRAVITY float2fix15(0.37)
+#define GRAVITY 12
+fix15 bounciness = 16;
 
 // DEFINE FOR PEGS
 #define NUM_ROWS 16
@@ -119,7 +134,6 @@ fix15 bounciness = float2fix15(0.5);
 #define PRESSED 2
 #define MAYBE_UNPRESSED 3
 
-
 volatile int debounce_state = NOT_PRESSED;
 volatile bool button_press_event = false;
 
@@ -128,6 +142,15 @@ volatile bool button_press_event = false;
 #define HIST_HEIGHT 70
 int histogram[HIST_BINS] = {0};
 
+// board area
+//#define BOARD_START_Y 95
+//#define BOARD_ROWS 306
+//#define BOARD_ROW_BYTES 320
+//#define BOARD_COPY_BYTES (BOARD_ROWS * BOARD_ROW_BYTES)
+
+//uint8_t board_buffer[BOARD_COPY_BYTES];
+//int board_dma_chan;
+
 // Create a semaphore
 semaphore_t draw_semaphore ;
 
@@ -135,9 +158,9 @@ unsigned short sound [SOUND_SIZE];
 int data_chan;
 
 
-// Make draw circle more efficient
-static const int ball_widths_per_row[9] = {5,7,9,9,9,9,7,5};
-static const int peg_widths_per_row[13] = {1, 7, 9, 10, 11, 11, 12, 11, 11, 10, 9, 7, 1};
+// // Make draw circle more efficient
+// static const int ball_widths_per_row[9] = {5,7,9,9,9,9,7,5};
+// static const int peg_widths_per_row[13] = {1, 7, 9, 10, 11, 11, 12, 11, 11, 10, 9, 7, 1};
 
 void fastFillBalls(int x, int y, int radius){
   // for (int row = 0; row < 9; row++) {
@@ -195,14 +218,7 @@ void setupSound(){
   channel_config_set_dreq(&c, 0x3b);
 
   // configure DMA
-  dma_channel_configure(
-      data_chan,
-      &c,
-      &spi_get_hw(SPI_PORT)->dr,
-      sound,
-      SOUND_SIZE,
-      false
-  );
+  dma_channel_configure(data_chan, &c, &spi_get_hw(SPI_PORT)->dr, sound, SOUND_SIZE, false);
 }
 
 
@@ -224,7 +240,7 @@ void gpio_callback(uint gpio, uint32_t event_mask) {
       num_balls+=5;
     }
     else {
-      bounciness += float2fix15(0.01);
+      bounciness += 1;
     }
   }
   else {
@@ -232,19 +248,38 @@ void gpio_callback(uint gpio, uint32_t event_mask) {
       num_balls-=5;
     }
     else {
-      bounciness -= float2fix15(0.01);
+      bounciness -= 1;
     }  
   }
-  
 }
 
 // Create a boid
 void spawn_ball(int b)
 {
-    ball_x[b] = int2fix15(320);
-    ball_y[b] = int2fix15(85);
+    // Start balls at slightly different x positions
+    // ball_x[b] = int2fix15(315 + (rand() % 11));
+    // ball_y[b] = int2fix15(85);
 
-    ball_vx[b] = (fix15)((rand() % 0xFFFF)) - int2fix15(1);
+    // // Small random initial horizontal velocity
+    // ball_vx[b] = (rand() % 65) - 32;
+    // ball_vy[b] = 0;
+
+    // Small Gaussian-like random variation in X
+    int random_x = (rand() % 5) + (rand() % 5) + (rand() % 5);
+    random_x -= 6;
+
+    // Small random variation in Y
+    int random_y = rand() % 7;
+    random_y -= 3;
+
+    ball_x[b] = int2fix15(320 + random_x);
+    ball_y[b] = int2fix15(85 + random_y);
+
+    // Random horizontal velocity
+    ball_vx[b] = (rand() % 65) - 32;
+
+    // Start with no vertical velocity
+    ball_vy[b] = 0;
 }
 
 // makes the 16 row galton board display
@@ -258,6 +293,14 @@ void setup_pegs(void) {
     }
   }
 }
+
+//void saveBoard(void){
+  //clearLowFrame(0, BLACK);
+  //setup_pegs();
+  //memcpy(board_buffer, current_draw_buffer + BOARD_START_Y * 320, BOARD_COPY_BYTES);
+//}
+
+
 void button_press(void){
 bool button_pressed = (gpio_get(13) == 0);
 
@@ -320,7 +363,7 @@ void draw_hist(){
     int height = histogram[i] * HIST_HEIGHT / max_count;
 
     int first_peg_x = 320 - (15 * 38) / 2;
-    int bin_center_x = first_peg_x - 19 + i * 38;
+    int bin_center_x = first_peg_x + i * 38;
 
     drawRect(
         bin_center_x - 30 / 2,
@@ -375,7 +418,7 @@ void collisionPhysics(int b)
   fix15 peg_x = 0;
   fix15 peg_y = 0;
   
-  fix15 min_dist = int2fix15(10000);
+  int32_t min_dist_sq = INT32_MAX;
   // For efficiency, first see what row the ball is and only check that row
   int row = (fix2int15(ball_y[b]) - 105) / 19;
   for (int r = row; r <= row+1; r++){
@@ -398,11 +441,14 @@ void collisionPhysics(int b)
     fix15 current_dx = ball_x[b] - current_peg_x;
     fix15 current_dy = ball_y[b] - current_peg_y;
 
-    fix15 dist_sq = multfix15(current_dx, current_dx) + multfix15(current_dy, current_dy);
+    int32_t dx32 = current_dx;
+    int32_t dy32 = current_dy;
+
+    int32_t dist_sq = dx32 * dx32 + dy32 * dy32;
 
     // check if this row is better
-    if (dist_sq < min_dist) {
-      min_dist = dist_sq;
+    if (dist_sq < min_dist_sq) {
+      min_dist_sq = dist_sq;
 
       dx = current_dx;
       dy = current_dy;
@@ -435,6 +481,7 @@ void collisionPhysics(int b)
       fix15 inverse_distance = divfix(int2fix15(1), distance);
       fix15 normal_x = multfix15(dx, inverse_distance);
       fix15 normal_y = multfix15(dy, inverse_distance);
+      fix15 velocity_toward_peg = multfix15(normal_x, ball_vx[b]) + multfix15(normal_y, ball_vy[b]);
 
       // Collision physics
       fix15 intermediate_term = -2 * (multfix15(normal_x, ball_vx[b]) + multfix15(normal_y, ball_vy[b]));
@@ -446,12 +493,20 @@ void collisionPhysics(int b)
 
       // Update velocity
       ball_vx[b] = ball_vx[b] + multfix15(normal_x, intermediate_term);
-
       ball_vy[b] = ball_vy[b] + multfix15(normal_y, intermediate_term);
 
       // Remove some energy
       ball_vx[b] = multfix15(bounciness, ball_vx[b]);
       ball_vy[b] = multfix15(bounciness, ball_vy[b]);
+
+      // Prevent velocity from becoming zero
+      if (ball_vx[b] == 0) {
+          ball_vx[b] = (dx >= 0) ? 2 : -2;
+      }
+
+      if (ball_vy[b] == 0) {
+          ball_vy[b] = (dy >= 0) ? 2 : -2;
+      }
     }
   }
 
@@ -488,6 +543,32 @@ void collisionPhysics(int b)
   // Apply gravity
   ball_vy[b] = ball_vy[b] + GRAVITY;
 }
+
+// CONFIGURE DMA CHANNEL
+//void setupBoardDMA(void){
+  //board_dma_chan = dma_claim_unused_channel(true);
+
+  ///dma_channel_config c = dma_channel_get_default_config(board_dma_chan);
+
+  //channel_config_set_transfer_data_size(&c, DMA_SIZE_32);
+  //channel_config_set_read_increment(&c, true);
+  //channel_config_set_write_increment(&c, true);
+
+  //dma_channel_configure(board_dma_chan, &c, NULL, NULL, BOARD_COPY_BYTES / 4, false);
+
+//}
+
+// copy board every frame
+//void restoreBoard(void){
+  //dma_channel_set_read_addr(board_dma_chan, board_buffer, false);
+
+  //dma_channel_set_write_addr(board_dma_chan, current_draw_buffer + BOARD_START_Y * 320, false);
+
+  //dma_channel_set_trans_count(board_dma_chan, BOARD_COPY_BYTES / 4, true);
+
+  //dma_channel_wait_for_finish_blocking(board_dma_chan);
+
+//}
 
 // ==================================================
 // === users serial input thread
@@ -538,11 +619,12 @@ static PT_THREAD (protothread_anim(struct pt *pt))
     uint64_t frame_start = time_us_64();
     // Clear the buffer
     clearLowFrame(0, BLACK);
+    setup_pegs();
     // Signal core 1 that it can start drawing
     PT_SEM_SDK_SIGNAL(pt, &draw_semaphore) ;
 
     // draw the boundaries
-    drawArena() ;
+    //drawArena() ;
     update_display();
 
     
@@ -653,7 +735,7 @@ int main(){
   );
 
   // add threads
-  pt_add_thread(protothread_serial);
+  // pt_add_thread(protothread_serial);
   pt_add_thread(protothread_anim);
 
   // start scheduler
