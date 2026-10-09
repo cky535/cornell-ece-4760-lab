@@ -49,17 +49,7 @@ extern char * current_draw_buffer;
 #include "hardware/vreg.h"
 
 
-// === the fixed point macros ========================================
-// typedef signed int fix15 ;
-// #define multfix15(a,b) ((fix15)((((signed long long)(a))*((signed long long)(b)))>>15))
-// #define float2fix15(a) ((fix15)((a)*32768.0)) // 2^15
-// #define fix2float15(a) ((float)(a)/32768.0)
-// #define absfix15(a) abs(a) 
-// #define int2fix15(a) ((fix15)(a << 15))
-// #define fix2int15(a) ((int)(a >> 15))
-// #define char2fix15(a) (fix15)(((fix15)(a)) << 15)
-// #define divfix(a,b) (fix15)(div_s64s64( (((signed long long)(a)) << 15), ((signed long long)(b))))
-
+// === the fixed point macros as a short instead of as int ========================================
 typedef signed short fix15;
 
 #define multfix15(a,b) ((fix15)((((signed long long)(a))*((signed long long)(b))) >> 5))
@@ -94,9 +84,6 @@ typedef signed short fix15;
 #define SPI_PORT spi0
 
 // alpha max beta min
-// #define ALPHA float2fix15(0.960)
-// #define BETA float2fix15(0.398)
-
 #define ALPHA 31
 #define BETA 13
 
@@ -106,14 +93,14 @@ char color = WHITE ;
 
 volatile bool button_mode = true;
 
-#define MAX_BALLS 26000
+#define MAX_BALLS 26050
 fix15 ball_x[MAX_BALLS];
 fix15 ball_y[MAX_BALLS];
 fix15 ball_vx[MAX_BALLS];
 fix15 ball_vy[MAX_BALLS];
 
 #define NUM_PEGS 136
-#define NUM_INITIAL_BALLS 25000
+#define NUM_INITIAL_BALLS 26000
 
 int num_balls = NUM_INITIAL_BALLS;
 int total_fallen_through = 0;
@@ -142,35 +129,14 @@ volatile bool button_press_event = false;
 #define HIST_HEIGHT 70
 int histogram[HIST_BINS] = {0};
 
-// board area
-//#define BOARD_START_Y 95
-//#define BOARD_ROWS 306
-//#define BOARD_ROW_BYTES 320
-//#define BOARD_COPY_BYTES (BOARD_ROWS * BOARD_ROW_BYTES)
-
-//uint8_t board_buffer[BOARD_COPY_BYTES];
-//int board_dma_chan;
-
 // Create a semaphore
 semaphore_t draw_semaphore ;
 
 unsigned short sound [SOUND_SIZE];
 int data_chan;
 
-
-// // Make draw circle more efficient
-// static const int ball_widths_per_row[9] = {5,7,9,9,9,9,7,5};
-// static const int peg_widths_per_row[13] = {1, 7, 9, 10, 11, 11, 12, 11, 11, 10, 9, 7, 1};
-
+// Make draw circle more efficient
 void fastFillBalls(int x, int y, int radius){
-  // for (int row = 0; row < 9; row++) {
-  //   int width = ball_widths_per_row[row];
-  //   int start_x = x - width / 2;
-  //   int draw_y = y + row - 4;
-
-  //   drawHLine(start_x, draw_y, width, WHITE);
-  // }
-
   // use memset bc faster than for loop
   short both_color = WHITE | (WHITE << 4);
   memset(current_draw_buffer + 320*(y-2) + ((x-2) >> 1), both_color, 2);
@@ -178,15 +144,6 @@ void fastFillBalls(int x, int y, int radius){
   memset(current_draw_buffer + 320*y + ((x-2) >> 1), both_color, 2);
   memset(current_draw_buffer + 320*(y+1) + ((x-2) >> 1), both_color, 2);
 }
-// void fastFillPegs(int x, int y, int radius){
-//   for (int row = 0; row < 13; row++) {
-//     int width = peg_widths_per_row[row];
-//     int start_x = x - width / 2;
-//     int draw_y = y + row - 6;
-
-//     drawHLine(start_x, draw_y, width, WHITE);
-//     }
-// }
 
 void setupSound(){
   // Setup SPI
@@ -256,14 +213,6 @@ void gpio_callback(uint gpio, uint32_t event_mask) {
 // Create a boid
 void spawn_ball(int b)
 {
-    // Start balls at slightly different x positions
-    // ball_x[b] = int2fix15(315 + (rand() % 11));
-    // ball_y[b] = int2fix15(85);
-
-    // // Small random initial horizontal velocity
-    // ball_vx[b] = (rand() % 65) - 32;
-    // ball_vy[b] = 0;
-
     // Small Gaussian-like random variation in X
     int random_x = (rand() % 5) + (rand() % 5) + (rand() % 5);
     random_x -= 6;
@@ -294,24 +243,14 @@ void setup_pegs(void) {
   }
 }
 
-//void saveBoard(void){
-  //clearLowFrame(0, BLACK);
-  //setup_pegs();
-  //memcpy(board_buffer, current_draw_buffer + BOARD_START_Y * 320, BOARD_COPY_BYTES);
-//}
-
-
 void button_press(void){
 bool button_pressed = (gpio_get(13) == 0);
-
   switch (debounce_state) {
-
     case NOT_PRESSED:
       if (button_pressed) {
         debounce_state = MAYBE_PRESSED;
       }
       break;
-
     case MAYBE_PRESSED:
       if (button_pressed) {
         debounce_state = PRESSED;
@@ -326,13 +265,11 @@ bool button_pressed = (gpio_get(13) == 0);
         debounce_state = NOT_PRESSED;
       }
       break;
-
     case PRESSED:
       if (!button_pressed) {
         debounce_state = MAYBE_UNPRESSED;
       }
       break;
-
     case MAYBE_UNPRESSED:
       if (!button_pressed) {
         debounce_state = NOT_PRESSED;
@@ -341,19 +278,15 @@ bool button_pressed = (gpio_get(13) == 0);
         debounce_state = PRESSED;
       }
       break;
-    }
+  }
 }
 
 // Draw the boundaries
 void drawArena() {
-
   setup_pegs();
-
-  // fillCircle(320, 190, PEG_RADIUS, WHITE); 
 }
 void draw_hist(){
   int max_count = 1;
-
   for (int i = 0; i < HIST_BINS; i++) {
     if (histogram[i] > max_count) {
         max_count = histogram[i]; 
@@ -361,10 +294,8 @@ void draw_hist(){
   }
   for (int i = 0; i < HIST_BINS; i++) {
     int height = histogram[i] * HIST_HEIGHT / max_count;
-
     int first_peg_x = 320 - (15 * 38) / 2;
     int bin_center_x = first_peg_x + i * 38;
-
     drawRect(
         bin_center_x - 30 / 2,
         HIST_BOTTOM - height,
@@ -411,7 +342,6 @@ void collisionPhysics(int b)
   ball_x[b] = ball_x[b] + ball_vx[b];
   ball_y[b] = ball_y[b] + ball_vy[b];
 
-
   fix15 dx = 0;
   fix15 dy = 0;
 
@@ -419,6 +349,7 @@ void collisionPhysics(int b)
   fix15 peg_y = 0;
   
   int32_t min_dist_sq = INT32_MAX;
+
   // For efficiency, first see what row the ball is and only check that row
   int row = (fix2int15(ball_y[b]) - 105) / 19;
   for (int r = row; r <= row+1; r++){
@@ -435,7 +366,6 @@ void collisionPhysics(int b)
       peg = r;
     }
     fix15 current_peg_x = int2fix15(first_x + peg * 38);
-
     fix15 current_peg_y = int2fix15(105 + r * 19);
 
     fix15 current_dx = ball_x[b] - current_peg_x;
@@ -470,14 +400,9 @@ void collisionPhysics(int b)
 
   // distances < collision distance?
   if ((abs_dx < collision_distance) && (abs_dy < collision_distance)) {
-
     if ((distance < collision_distance) && (distance != 0)) {
-      
       playSound();
-
       // Normal vector from peg to ball
-      // fix15 normal_x = divfix(dx, distance);
-      // fix15 normal_y = divfix(dy, distance);
       fix15 inverse_distance = divfix(int2fix15(1), distance);
       fix15 normal_x = multfix15(dx, inverse_distance);
       fix15 normal_y = multfix15(dy, inverse_distance);
@@ -526,8 +451,7 @@ void collisionPhysics(int b)
         bin = HIST_BINS - 1;
 
     histogram[bin]++;
-    spawn_ball(b);
-    
+    spawn_ball(b); 
   }
 
   // Bounce off sides
@@ -543,32 +467,6 @@ void collisionPhysics(int b)
   // Apply gravity
   ball_vy[b] = ball_vy[b] + GRAVITY;
 }
-
-// CONFIGURE DMA CHANNEL
-//void setupBoardDMA(void){
-  //board_dma_chan = dma_claim_unused_channel(true);
-
-  ///dma_channel_config c = dma_channel_get_default_config(board_dma_chan);
-
-  //channel_config_set_transfer_data_size(&c, DMA_SIZE_32);
-  //channel_config_set_read_increment(&c, true);
-  //channel_config_set_write_increment(&c, true);
-
-  //dma_channel_configure(board_dma_chan, &c, NULL, NULL, BOARD_COPY_BYTES / 4, false);
-
-//}
-
-// copy board every frame
-//void restoreBoard(void){
-  //dma_channel_set_read_addr(board_dma_chan, board_buffer, false);
-
-  //dma_channel_set_write_addr(board_dma_chan, current_draw_buffer + BOARD_START_Y * 320, false);
-
-  //dma_channel_set_trans_count(board_dma_chan, BOARD_COPY_BYTES / 4, true);
-
-  //dma_channel_wait_for_finish_blocking(board_dma_chan);
-
-//}
 
 // ==================================================
 // === users serial input thread
@@ -601,7 +499,6 @@ static PT_THREAD (protothread_serial(struct pt *pt))
   PT_END(pt);
 } // timer thread
 
-
 // Animation on core 0
 static PT_THREAD (protothread_anim(struct pt *pt))
 {
@@ -624,10 +521,8 @@ static PT_THREAD (protothread_anim(struct pt *pt))
     PT_SEM_SDK_SIGNAL(pt, &draw_semaphore) ;
 
     // draw the boundaries
-    //drawArena() ;
     update_display();
 
-    
     for (int b = num_balls/2; b < num_balls; b++) {
       // update boid's position and velocity
       collisionPhysics(b);
@@ -647,7 +542,6 @@ static PT_THREAD (protothread_anim(struct pt *pt))
   } // END WHILE(1)
   PT_END(pt);
 } // animation thread
-
 
 // Animation on core 1
 static PT_THREAD (protothread_anim1(struct pt *pt))
@@ -694,6 +588,7 @@ int main(){
   // Set the internal core voltage regulator to 1.30V
   vreg_set_voltage(VREG_VOLTAGE_1_30);
   set_sys_clock_khz(375000, true) ;
+
   // initialize stio
   stdio_init_all() ;
 
@@ -735,7 +630,6 @@ int main(){
   );
 
   // add threads
-  // pt_add_thread(protothread_serial);
   pt_add_thread(protothread_anim);
 
   // start scheduler
