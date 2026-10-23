@@ -56,19 +56,38 @@
 
 // Place the plots
 #define TOP_PLOT_BOTTOM 230
+
 #define BOTTOM_PLOT_BOTTOM 430
 #define PLOT_WIDTH 530
 
 // Arrays in which raw measurements will be stored
 fix15 acceleration[3], gyro[3];
 
+// IMU angles in degrees
+float accel_angle = 0.0f;
+float gyro_angle_delta = 0.0f;
+float gyro_angle = 0.0f;
+float beam_angle = 0.0f;
+
+// Complementary filter weights
+#define GYRO_WEIGHT 0.99f
+#define ACCEL_WEIGHT 0.01f
+
+// Motor command low-pass filter weight
+#define MOTOR_FILTER_ALPHA 0.1f
+
 // Arrays for circular display buffer
-fix15 ax[PLOT_WIDTH] ;
-fix15 ay[PLOT_WIDTH] ;
-fix15 az[PLOT_WIDTH] ;
-fix15 gx[PLOT_WIDTH] ;
-fix15 gy[PLOT_WIDTH] ;
-fix15 gz[PLOT_WIDTH] ;
+// fix15 ax[PLOT_WIDTH] ;
+// fix15 ay[PLOT_WIDTH] ;
+// fix15 az[PLOT_WIDTH] ;
+// fix15 gx[PLOT_WIDTH] ;
+// fix15 gy[PLOT_WIDTH] ;
+// fix15 gz[PLOT_WIDTH] ;
+// Circular display buffers for angles
+float accel_angle_buffer[PLOT_WIDTH];
+float gyro_angle_buffer[PLOT_WIDTH];
+float beam_angle_buffer[PLOT_WIDTH];
+float motor_buffer[PLOT_WIDTH];
 
 // Pointer to head of buffer
 volatile int head = 0 ;
@@ -98,6 +117,26 @@ uint slice_num ;
 volatile int control = 0;
 volatile int old_control = 0;
 
+void update_beam_angle(float dt) {
+    // Convert sensor readings to floating point
+    float ax_g = fix2float15(acceleration[0]);
+    float ay_g = fix2float15(acceleration[1]);
+    float gyro_z = fix2float15(gyro[1]);
+
+    // Calculate angle from accelerometer (degrees)
+    accel_angle = atan2f(-ax_g, ay_g) * (180.0f / (float)M_PI);
+
+    // Calculate change in angle from gyroscope
+    gyro_angle_delta = gyro_z * dt;
+
+    // Integrate gyroscope rate
+    gyro_angle -= gyro_angle_delta;
+
+    // Complementary filter
+    beam_angle = GYRO_WEIGHT * (beam_angle + gyro_angle_delta) + ACCEL_WEIGHT * accel_angle;
+}
+
+// Configure VGA display
 void drawAxes() {
     // Draw the static aspects of the display
     setTextSize(1) ;
@@ -118,7 +157,7 @@ void drawAxes() {
     setCursor(50, 425) ;
     writeString(screentext) ;
 
-    // Draw top plot
+    // Draw top plot - changed to graph angle of accel gyro beam
     drawHLine(75, 230, 5, CYAN) ;
     drawHLine(75, 155, 5, CYAN) ;
     drawHLine(75, 80, 5, CYAN) ;
@@ -126,10 +165,10 @@ void drawAxes() {
     sprintf(screentext, "0") ;
     setCursor(50, 150) ;
     writeString(screentext) ;
-    sprintf(screentext, "+250") ;
+    sprintf(screentext, "+90") ;
     setCursor(45, 75) ;
     writeString(screentext) ;
-    sprintf(screentext, "-250") ;
+    sprintf(screentext, "-90") ;
     setCursor(45, 225) ;
     writeString(screentext) ;
 }
@@ -152,6 +191,7 @@ void on_pwm_wrap() {
     // If you want these values in floating point, call fix2float15() on
     // the raw measurements.
     mpu6050_read_raw(acceleration, gyro);
+    update_beam_angle(0.001f);
 
     // Increment drawspeed controller
     throttle += 1 ;
@@ -160,22 +200,29 @@ void on_pwm_wrap() {
         // Zero drawspeed controller
         throttle = 0 ;
 
-        // Replace oldest data in accel arrays with new sample
-        ax[head] = acceleration[0] ;
-        ay[head] = acceleration[1] ;
-        az[head] = acceleration[2] ;
+        // // Replace oldest data in accel arrays with new sample
+        // ax[head] = acceleration[0] ;
+        // ay[head] = acceleration[1] ;
+        // az[head] = acceleration[2] ;
 
-        // Replace oldest data in gyro arrays with new sample
-        gx[head] = gyro[0] ;
-        gy[head] = gyro[1] ;
-        gz[head] = gyro[2] ;
+        // // Replace oldest data in gyro arrays with new sample
+        // gx[head] = gyro[0] ;
+        // gy[head] = gyro[1] ;
+        // gz[head] = gyro[2] ;
+
+        // Store calculated angles for plotting
+        accel_angle_buffer[head] = accel_angle;
+        gyro_angle_buffer[head] = gyro_angle;
+        beam_angle_buffer[head] = beam_angle;
+
+        motor_buffer[head] = (float)control;
 
         // Move the pointer to the oldest data
         head = ((head+1) == PLOT_WIDTH) ? 0 : (head + 1) ;
-
     }
 }
 
+// protothread
 static PT_THREAD (protothread_draw(struct pt *pt))
 {
     PT_BEGIN(pt) ;
@@ -189,6 +236,7 @@ static PT_THREAD (protothread_draw(struct pt *pt))
     copy_buffer_to_other() ;
 
     while(1) {
+
         // Wait for a buffer swap
         PT_YIELD_UNTIL(pt, draw_start_signal()) ;
         gpio_put(15, !gpio_get(15)) ;
@@ -200,22 +248,40 @@ static PT_THREAD (protothread_draw(struct pt *pt))
         // Plot data oldest-->newest
         start = head ;
         for (i = 0; i < PLOT_WIDTH; i++) {
-            drawPixel(LEFT_EDGE + i, (BOTTOM_PLOT_BOTTOM -
-                (int)(NEW_RANGE*((float)((fix2float15(ax[start])*ACCEL_SCALE)-OLD_MIN)/OLD_RANGE))), WHITE) ;
-            drawPixel(LEFT_EDGE + i, (BOTTOM_PLOT_BOTTOM -
-                (int)(NEW_RANGE*((float)((fix2float15(ay[start])*ACCEL_SCALE)-OLD_MIN)/OLD_RANGE))), RED) ;
-            drawPixel(LEFT_EDGE + i, (BOTTOM_PLOT_BOTTOM -
-                (int)(NEW_RANGE*((float)((fix2float15(az[start])*ACCEL_SCALE)-OLD_MIN)/OLD_RANGE))), GREEN) ;
+            // drawPixel(LEFT_EDGE + i, (BOTTOM_PLOT_BOTTOM -
+            //     (int)(NEW_RANGE*((float)((fix2float15(ax[start])*ACCEL_SCALE)-OLD_MIN)/OLD_RANGE))), WHITE) ;
+            // drawPixel(LEFT_EDGE + i, (BOTTOM_PLOT_BOTTOM -
+            //     (int)(NEW_RANGE*((float)((fix2float15(ay[start])*ACCEL_SCALE)-OLD_MIN)/OLD_RANGE))), RED) ;
+            // drawPixel(LEFT_EDGE + i, (BOTTOM_PLOT_BOTTOM -
+            //     (int)(NEW_RANGE*((float)((fix2float15(az[start])*ACCEL_SCALE)-OLD_MIN)/OLD_RANGE))), GREEN) ;
+            // drawPixel(LEFT_EDGE + i, (TOP_PLOT_BOTTOM -
+            //     (int)(NEW_RANGE*((float)((fix2float15(gx[start]))-OLD_MIN)/OLD_RANGE))), WHITE) ;
+            // drawPixel(LEFT_EDGE + i, (TOP_PLOT_BOTTOM -
+            //     (int)(NEW_RANGE*((float)((fix2float15(gy[start]))-OLD_MIN)/OLD_RANGE))), RED) ;
+            // drawPixel(LEFT_EDGE + i, (TOP_PLOT_BOTTOM -
+            //     (int)(NEW_RANGE*((float)((fix2float15(gz[start]))-OLD_MIN)/OLD_RANGE))), GREEN) ;
+            // start = ((start+1)==PLOT_WIDTH) ? 0 : (start+1) ;
+
+            // drawPixel(LEFT_EDGE + i, (TOP_PLOT_BOTTOM -
+            //     (int)(NEW_RANGE*((float)((250/90 * fix2float15(gz[start]))-OLD_MIN)/OLD_RANGE))), GREEN) ;
+            // start = ((start+1)==PLOT_WIDTH) ? 0 : (start+1) ;
+
+            // Accelerometer angle - WHITE
             drawPixel(LEFT_EDGE + i, (TOP_PLOT_BOTTOM -
-                (int)(NEW_RANGE*((float)((fix2float15(gx[start]))-OLD_MIN)/OLD_RANGE))), WHITE) ;
+                (int)(NEW_RANGE * ((accel_angle_buffer[start] + 90.0f) / 180.0f))), WHITE);
+
+            // Gyroscope angle - RED
             drawPixel(LEFT_EDGE + i, (TOP_PLOT_BOTTOM -
-                (int)(NEW_RANGE*((float)((fix2float15(gy[start]))-OLD_MIN)/OLD_RANGE))), RED) ;
+                (int)(NEW_RANGE * ((gyro_angle_buffer[start] + 90.0f) / 180.0f))), RED);
+
+            // Complementary-filter angle - GREEN
             drawPixel(LEFT_EDGE + i, (TOP_PLOT_BOTTOM -
-                (int)(NEW_RANGE*((float)((fix2float15(gz[start]))-OLD_MIN)/OLD_RANGE))), GREEN) ;
-            start = ((start+1)==PLOT_WIDTH) ? 0 : (start+1) ;
+                (int)(NEW_RANGE * ((beam_angle_buffer[start] + 90.0f) / 180.0f))), GREEN);
+
+            // Advance through circular buffer
+            start = ((start + 1) == PLOT_WIDTH) ? 0 : (start + 1);
         }
     }
-
     PT_END(pt) ;
 }
 
@@ -234,7 +300,6 @@ static PT_THREAD (protothread_serial(struct pt *pt))
         // convert input string to number
         sscanf(pt_serial_in_buffer,"%c", &classifier) ;
 
-        // num_independents = test_in ;
         if (classifier=='t') {
             sprintf(pt_serial_out_buffer, "timestep: ");
             serial_write ;
@@ -269,8 +334,8 @@ void core1_entry() {
     pt_schedule_start ;
 }
 
+// main
 int main() {
-
     // Overclock
     set_sys_clock_khz(150000, true) ;
 
@@ -318,7 +383,6 @@ int main() {
     // Start the channel
     pwm_set_mask_enabled((1u << slice_num));
 
-   
     ////////////////////////////////////////////////////////////////////////
     ///////////////////////////// ROCK AND ROLL ////////////////////////////
     ////////////////////////////////////////////////////////////////////////
