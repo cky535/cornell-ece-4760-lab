@@ -72,6 +72,8 @@ static uint32_t sample_index[SOUND_NUM] = {0};
 // check if each button is playing
 static bool playing[SOUND_NUM] = {false};
 
+static uint64_t led_off_time[16] = {0};
+
 // SPI data
 uint16_t DAC_data ; // output value
 
@@ -152,6 +154,30 @@ bool read_val(int reg, uint8_t *data, int len, int delay){
     return received == len; // expected to be true
 }
 
+bool keypad_led_init(void) {
+    uint8_t pin_cmd[] = {0x0E, 0x01, 0x03};
+    uint8_t length_cmd[] = {0x0E, 0x03, 0x00, 0x30};
+    int a = i2c_write_timeout_us(i2c1, KEYPAD_ADDR, pin_cmd, 3, false, 10000);
+    int b = i2c_write_timeout_us(i2c1, KEYPAD_ADDR, length_cmd, 4, false, 10000);
+
+    return a==3 && b == 4;
+}
+
+void keypad_set_led(uint8_t button, bool on){
+    if (button >= 16){
+        return;
+    }
+    uint16_t offset = button * 3; // each led is 3 bytes
+    uint8_t cmd[] = {0x0E,0x04, (uint8_t) (offset >> 8), (uint8_t) (offset), on ? 20 : 0, 0, 0};
+
+    int written = i2c_write_timeout_us(i2c1, KEYPAD_ADDR, cmd, 7, false, 10000);
+    if (written != 7){
+        return;
+    }
+    uint8_t show_cmd[] = {0x0E, 0x05};
+    i2c_write_timeout_us(i2c1, KEYPAD_ADDR, show_cmd, 2, false, 10000);
+}
+
 static PT_THREAD(protothread_keypad(struct pt *pt)) {
     PT_BEGIN(pt);
 
@@ -174,11 +200,21 @@ static PT_THREAD(protothread_keypad(struct pt *pt)) {
                     if (edge == 3 && key / 8 < 4 && key % 8 < 4){
                         int button = (key/8) * 4 + (key % 8);
                         printf("Button %d", button);
+                        keypad_set_led(button, true);
+                        led_off_time[button] = time_us_64() + 100000; // on for a .01 seconds
                         if (button < SOUND_NUM){
                             requested[button] = true;
                         }
                     }
                 }
+            }
+        }
+        for (int i = 0; i < 16; i++) {
+            if (led_off_time[i] != 0 &&
+                time_us_64() >= led_off_time[i]) {
+
+                keypad_set_led(i, false);
+                led_off_time[i] = 0;
             }
         }
         PT_YIELD_usec(10000);
@@ -227,7 +263,17 @@ int main() {
 
     gpio_pull_up(KEYPAD_SDA);
     gpio_pull_up(KEYPAD_SCL);
+    
     sleep_ms(100);
+
+    if (!keypad_led_init()) {
+        printf("Failed to initialize keypad LEDs\n");
+    }
+    else{
+        for (int i = 0; i < 16; i++) {
+            keypad_set_led(i, false); // turn all off by default
+        }
+    }
 
     //configure buttons
     for (int i = 0 ; i < 16; i++){
