@@ -1,0 +1,8 @@
+
+# Generated build files
+build/
+**/build/
+.venv/
+**/.venv/
+.DS_Store
+**/.DS_Store
