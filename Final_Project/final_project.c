@@ -52,6 +52,20 @@
 
 // pointer to where samples are
 
+bool looper_enabled = false;
+
+uint8_t looper_order[20] = {0};
+
+uint64_t looper_time_between[20] = {0};
+uint8_t looper_current_index = 0;
+uint64_t last_time = 0;
+uint64_t loop_duration = 0;
+
+uint8_t playback_index = 0;
+uint64_t playback_last_time = 0;
+bool looper_playing = false;
+uint64_t recording_start_time = 0;
+
 static const uint16_t *sound_data[SOUND_NUM] = {
     kick_samples,
     snare_samples,
@@ -168,7 +182,14 @@ void keypad_set_led(uint8_t button, bool on){
         return;
     }
     uint16_t offset = button * 3; // each led is 3 bytes
-    uint8_t cmd[] = {0x0E,0x04, (uint8_t) (offset >> 8), (uint8_t) (offset), on ? 20 : 0, 0, 0};
+    int green = 0;
+    if (on){
+        green = 20;
+    }
+    else {
+        green = 0;
+    }
+    uint8_t cmd[] = {0x0E,0x04, (uint8_t) (offset >> 8), (uint8_t) (offset), green, 0, 0};
 
     int written = i2c_write_timeout_us(i2c1, KEYPAD_ADDR, cmd, 7, false, 10000);
     if (written != 7){
@@ -200,10 +221,44 @@ static PT_THREAD(protothread_keypad(struct pt *pt)) {
                     if (edge == 3 && key / 8 < 4 && key % 8 < 4){
                         int button = (key/8) * 4 + (key % 8);
                         printf("Button %d", button);
-                        keypad_set_led(button, true);
-                        led_off_time[button] = time_us_64() + 100000; // on for a .01 seconds
-                        if (button < SOUND_NUM){
+                        if (button == 15) {
+
+                            if (!looper_enabled && !looper_playing) {
+                                looper_enabled = true;
+                                looper_current_index = 0;
+                                recording_start_time = time_us_64();
+                                last_time = recording_start_time;
+
+                                keypad_set_led(15, true);
+                            }
+
+                            else if (looper_enabled) {
+                                looper_enabled = false;
+                                loop_duration = time_us_64() - recording_start_time;
+                                looper_playing = (looper_current_index > 0);
+
+                                playback_index = 0;
+                                playback_last_time = time_us_64();
+                            }
+
+                            else {
+                                looper_playing = false;
+                                keypad_set_led(15, false);
+                            }
+                        }
+                        else if (button < SOUND_NUM){
+                            keypad_set_led(button, true);
+
+                            led_off_time[button] = time_us_64() + 100000; // on for a .01 seconds
+
                             requested[button] = true;
+                            if (looper_enabled && looper_current_index < 20) {
+
+                                uint64_t now = time_us_64();
+                                looper_time_between[looper_current_index] = now - recording_start_time;
+                                looper_order[looper_current_index] = button;
+                                looper_current_index++;
+                            }
                         }
                     }
                 }
@@ -217,6 +272,31 @@ static PT_THREAD(protothread_keypad(struct pt *pt)) {
                 led_off_time[i] = 0;
             }
         }
+        
+        if (looper_playing && looper_current_index > 0 && loop_duration > 0) {
+
+            uint64_t elapsed = time_us_64() - playback_last_time;
+
+            if (elapsed >= loop_duration) {
+                uint64_t completed_loops = elapsed / loop_duration;
+                playback_last_time += completed_loops * loop_duration;
+                playback_index = 0;
+
+                elapsed = time_us_64() - playback_last_time;
+            }
+            while (playback_index < looper_current_index &&
+                elapsed >= looper_time_between[playback_index]) {
+
+                uint8_t button = looper_order[playback_index];
+
+                if (button < SOUND_NUM) {
+                    requested[button] = true;
+                }
+
+                playback_index++;
+            }
+        }
+
         PT_YIELD_usec(10000);
     }
     PT_END(pt);
@@ -284,7 +364,6 @@ int main() {
           printf("Button %d failed: I2C result = %d\n", i, result);
         }
     }
-
     pt_add_thread(protothread_keypad);
     pt_schedule_start;
     return 0;
