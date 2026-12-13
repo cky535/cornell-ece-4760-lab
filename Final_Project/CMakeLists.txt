@@ -30,6 +30,6 @@ add_executable(Audio_Timer_Interrupt_DDS)
 
 target_sources(Audio_Timer_Interrupt_DDS PRIVATE final_project.c)
 
-target_link_libraries(Audio_Timer_Interrupt_DDS pico_stdlib pico_bootsel_via_double_reset hardware_spi hardware_timer hardware_irq hardware_i2c)
+target_link_libraries(Audio_Timer_Interrupt_DDS pico_stdlib pico_bootsel_via_double_reset hardware_spi hardware_timer hardware_irq hardware_i2c hardware_adc hardware_sync)
 
 pico_add_extra_outputs(Audio_Timer_Interrupt_DDS)
