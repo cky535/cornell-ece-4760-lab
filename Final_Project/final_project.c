@@ -23,6 +23,8 @@
 #include "hardware/irq.h"
 #include "hardware/spi.h"
 #include "hardware/i2c.h"
+#include "hardware/adc.h"
+#include "hardware/sync.h"
 
 #include "pt_cornell_rp2040_v1_4.h"
 
@@ -30,6 +32,19 @@
 #include "kick.h" //kick sound
 #include "snare.h"
 #include "closed_hat.h"
+#include "open_hat.h"
+#include "clap.h"
+#include "low_tom.h"
+#include "high_tom.h"
+#include "crash.h"
+
+#include "piano.h"
+#include "guitar.h"
+#include "saxophone.h"
+
+#define SOUND_NUM 8
+#define INSTRUMENT_NUM 3
+
 
 #define LED_PIN 25
 #define KEYPAD_SDA 18 //Green - pin 17
@@ -47,36 +62,101 @@
 #define Fs 50000
 #define DELAY 20 // 1/Fs (in microseconds)
 
-#define SOUND_NUM 3
-// For Sound DDS
+// Volume
+static volatile int volume_level = 2;
 
-// pointer to where samples are
+// INSTRUMENT VARIABLES
 
-bool looper_enabled = false;
+static volatile bool instrument_requested[INSTRUMENT_NUM] = {false};
+static bool instrument_playing[INSTRUMENT_NUM] = {false};
 
-uint8_t looper_order[20] = {0};
+static uint32_t instrument_position[INSTRUMENT_NUM] = {0};
+static uint32_t instrument_step[INSTRUMENT_NUM] = {4096, 4096, 4096};
+static uint32_t requested_step[INSTRUMENT_NUM] = {4096, 4096, 4096};
 
-uint64_t looper_time_between[20] = {0};
-uint8_t looper_current_index = 0;
-uint64_t last_time = 0;
-uint64_t loop_duration = 0;
+static volatile uint32_t selected_instrument_step = 4096;
 
-uint8_t playback_index = 0;
-uint64_t playback_last_time = 0;
-bool looper_playing = false;
-uint64_t recording_start_time = 0;
+// INSTRUMENT VARIABLES
+
+//ADC
+
+#define ADC_PIN 26
+#define ADC_MUX 0
+
+//ADC
+
+// LOOPER VARIABLES //
+
+#define LOOPER_NUM 4
+#define MAX_LOOP_EVENTS 20
+
+bool looper_enabled[4] = {false};
+bool looper_playing[4] = {false};
+
+uint8_t looper_order[4][20] = {{0}};
+uint64_t looper_time_between[4][20] = {{0}};
+uint32_t looper_pitch[4][20] = {{0}};
+
+uint8_t looper_current_index[4] = {0};
+uint8_t playback_index[4] = {0};
+
+uint64_t loop_duration[4] = {0};
+uint64_t recording_start_time[4] = {0};
+uint64_t playback_last_time[4] = {0};
+
+// LOOPER VARIABLES //
+
 
 static const uint16_t *sound_data[SOUND_NUM] = {
     kick_samples,
     snare_samples,
-    closed_hat_samples
+    closed_hat_samples, 
+    open_hat_samples,
+    clap_samples,
+    low_tom_samples,
+    high_tom_samples,
+    crash_samples
 };
 // number of samples
 static uint32_t sound_length[SOUND_NUM] = {
     [0] = KICK_NUM_SAMPLES,
     [1] = SNARE_NUM_SAMPLES,
-    [2] = CLOSED_HAT_NUM_SAMPLES
+    [2] = CLOSED_HAT_NUM_SAMPLES,
+    [3] = OPEN_HAT_NUM_SAMPLES,
+    [4] = CLAP_NUM_SAMPLES,
+    [5] = LOW_TOM_NUM_SAMPLES,
+    [6] = HIGH_TOM_NUM_SAMPLES,
+    [7] = CRASH_NUM_SAMPLES,
 };
+
+static const uint16_t *instrument_data[INSTRUMENT_NUM] = {
+    piano_samples,
+    guitar_samples,
+    saxophone_samples
+};
+
+static const uint32_t instrument_length[INSTRUMENT_NUM] = {
+    PIANO_NUM_SAMPLES,
+    GUITAR_NUM_SAMPLES,
+    SAXOPHONE_NUM_SAMPLES
+};
+
+
+#define NUM_NOTES 13
+
+const char *note_names[NUM_NOTES] = {
+    "C4", "C#4", "D4", "D#4",
+    "E4", "F4", "F#4", "G4",
+    "G#4", "A4", "A#4", "B4", "C5"
+};
+
+const uint32_t note_steps[NUM_NOTES] = {
+    4871, 5161, 5468, 5793,
+    6137, 6502, 6889, 7298,
+    7732, 8192, 8679, 9195, 9742
+};
+
+
 // if a button requested the sound (button was pressed)
 static volatile bool requested[SOUND_NUM] = {false};
 
@@ -139,8 +219,31 @@ static void alarm_irq(void) {
             playing[i] = false;
         }
     }
-    mixed_sample /= SOUND_NUM;
 
+    for (int i = 0; i < INSTRUMENT_NUM; i++) {
+
+        if (instrument_requested[i]) {
+            instrument_requested[i] = false;
+            instrument_position[i] = 0;
+            instrument_step[i] = requested_step[i];
+
+            instrument_playing[i] = true;
+        }
+        if (!instrument_playing[i]) {
+            continue;
+        }
+        uint32_t index = instrument_position[i] >> 12;
+
+        if (index < instrument_length[i]) {
+            mixed_sample +=
+                (int32_t)instrument_data[i][index] - 2048;
+
+            instrument_position[i] += instrument_step[i];
+        } else {
+            instrument_playing[i] = false;
+        }
+    }
+    mixed_sample = (mixed_sample * volume_level) / 8;
     mixed_sample += 2048;
 
     if (mixed_sample > 4095){
@@ -208,62 +311,96 @@ static PT_THREAD(protothread_keypad(struct pt *pt)) {
 
     while (1){
         count = 0;
-        gpio_put(LED_PIN, !gpio_get(LED_PIN));
         if (read_val(0x04, &count, 1, 500) && count > 0){
             if (count > 30){
                 count = 30;
             }
             n = count + 2;
             if (read_val(0x10, events, n, 1000)){
-                for (int i = 0 ;  i< n; i++){
+                for (int i = 0 ; i < n; i++){
                     int key = (events[i] >> 2) & 0x3F;
                     int edge = events[i] & 0x03;
                     if (edge == 3 && key / 8 < 4 && key % 8 < 4){
                         int button = (key/8) * 4 + (key % 8);
-                        printf("Button %d", button);
-                        if (button == 15) {
+                        printf("Button %d\n", button);
 
-                            if (!looper_enabled && !looper_playing) {
-                                looper_enabled = true;
-                                looper_current_index = 0;
-                                recording_start_time = time_us_64();
-                                last_time = recording_start_time;
+                        if (button >= 12 && button <= 15) {
+                            int l = button - 12;
 
-                                keypad_set_led(15, true);
+                            if (!looper_enabled[l] && !looper_playing[l]) {
+                                looper_enabled[l] = true;
+                                looper_current_index[l] = 0;
+                                recording_start_time[l] = time_us_64();
+                                keypad_set_led(button, true);
                             }
 
-                            else if (looper_enabled) {
-                                looper_enabled = false;
-                                loop_duration = time_us_64() - recording_start_time;
-                                looper_playing = (looper_current_index > 0);
+                            else if (looper_enabled[l]) {
+                                looper_enabled[l] = false;
+                                loop_duration[l] = time_us_64() - recording_start_time[l];
+                                looper_playing[l] = (looper_current_index[l] > 0);
 
-                                playback_index = 0;
-                                playback_last_time = time_us_64();
+                                playback_index[l] = 0;
+                                playback_last_time[l] = time_us_64();
+
+                                keypad_set_led(button, looper_playing[l]);
                             }
 
                             else {
-                                looper_playing = false;
-                                keypad_set_led(15, false);
+                                looper_playing[l] = false;
+                                keypad_set_led(button, false);
                             }
                         }
+
                         else if (button < SOUND_NUM){
                             keypad_set_led(button, true);
-
-                            led_off_time[button] = time_us_64() + 100000; // on for a .01 seconds
-
+                            led_off_time[button] = time_us_64() + 100000;
                             requested[button] = true;
-                            if (looper_enabled && looper_current_index < 20) {
+                        }
 
-                                uint64_t now = time_us_64();
-                                looper_time_between[looper_current_index] = now - recording_start_time;
-                                looper_order[looper_current_index] = button;
-                                looper_current_index++;
+                        else if (button >= 8 && button <= 10){
+                            int instrument = button - 8;
+                            uint32_t flags = save_and_disable_interrupts();
+
+                            requested_step[instrument] = selected_instrument_step;
+                            instrument_requested[instrument] = true;
+
+                            restore_interrupts(flags);
+
+                            keypad_set_led(button, true);
+                            led_off_time[button] = time_us_64() + 100000;
+                        }
+
+                        else if (button == 11) {
+                            volume_level++;
+
+                            if (volume_level > 4) {
+                                volume_level = 0;
+                            }
+
+                            printf("Volume level: %d\n", volume_level);
+                        }
+
+                        if (button < 11) {
+                            uint64_t now = time_us_64();
+
+                            for (int l = 0; l < 4; l++) {
+                                if (looper_enabled[l] && looper_current_index[l] < 20) {
+
+                                    int j = looper_current_index[l];
+
+                                    looper_order[l][j] = button;
+                                    looper_time_between[l][j] = now - recording_start_time[l];
+                                    looper_pitch[l][j] = (button >= 8) ? selected_instrument_step : 0;
+
+                                    looper_current_index[l]++;
+                                }
                             }
                         }
                     }
                 }
             }
         }
+
         for (int i = 0; i < 16; i++) {
             if (led_off_time[i] != 0 &&
                 time_us_64() >= led_off_time[i]) {
@@ -272,28 +409,45 @@ static PT_THREAD(protothread_keypad(struct pt *pt)) {
                 led_off_time[i] = 0;
             }
         }
-        
-        if (looper_playing && looper_current_index > 0 && loop_duration > 0) {
 
-            uint64_t elapsed = time_us_64() - playback_last_time;
-
-            if (elapsed >= loop_duration) {
-                uint64_t completed_loops = elapsed / loop_duration;
-                playback_last_time += completed_loops * loop_duration;
-                playback_index = 0;
-
-                elapsed = time_us_64() - playback_last_time;
+        for (int l = 0; l < 4; l++) {
+            if (!looper_playing[l] ||
+                looper_current_index[l] == 0 ||
+                loop_duration[l] == 0) {
+                continue;
             }
-            while (playback_index < looper_current_index &&
-                elapsed >= looper_time_between[playback_index]) {
 
-                uint8_t button = looper_order[playback_index];
+            uint64_t elapsed = time_us_64() - playback_last_time[l];
+
+            if (elapsed >= loop_duration[l]) {
+                uint64_t completed_loops = elapsed / loop_duration[l];
+                playback_last_time[l] += completed_loops * loop_duration[l];
+                playback_index[l] = 0;
+
+                elapsed = time_us_64() - playback_last_time[l];
+            }
+
+            while (playback_index[l] < looper_current_index[l] &&
+                   elapsed >= looper_time_between[l][playback_index[l]]) {
+
+                uint8_t button = looper_order[l][playback_index[l]];
 
                 if (button < SOUND_NUM) {
                     requested[button] = true;
                 }
 
-                playback_index++;
+                else if (button >= 8 && button <= 10) {
+                    int instrument = button - 8;
+
+                    uint32_t flags = save_and_disable_interrupts();
+
+                    requested_step[instrument] = looper_pitch[l][playback_index[l]];
+                    instrument_requested[instrument] = true;
+
+                    restore_interrupts(flags);
+                }
+
+                playback_index[l]++;
             }
         }
 
@@ -302,6 +456,23 @@ static PT_THREAD(protothread_keypad(struct pt *pt)) {
     PT_END(pt);
 }
 
+//ADC Protothread
+static volatile uint16_t slide_val = 0;
+
+static PT_THREAD(protothread_slide(struct pt *pt))
+{
+    PT_BEGIN(pt);
+
+    while (1) {
+        slide_val = adc_read();
+        int note = ((uint32_t)(4095 - slide_val) * NUM_NOTES) / 4096;
+
+        selected_instrument_step = note_steps[note];
+        PT_YIELD_usec(10000);
+    }
+
+    PT_END(pt);
+}
 int main() {
     // Initialize stdio
     stdio_init_all();
@@ -346,6 +517,11 @@ int main() {
     
     sleep_ms(100);
 
+    //ADC initialize
+    adc_init();
+    adc_gpio_init(ADC_PIN);
+    adc_select_input(ADC_MUX);
+
     if (!keypad_led_init()) {
         printf("Failed to initialize keypad LEDs\n");
     }
@@ -365,6 +541,7 @@ int main() {
         }
     }
     pt_add_thread(protothread_keypad);
+    pt_add_thread(protothread_slide);
     pt_schedule_start;
     return 0;
 }
